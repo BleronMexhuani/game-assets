@@ -7,11 +7,14 @@
 //   { fps, symbols: { name: id }, chars: { id: char } }
 //   shape   { d: [[style, 'M0 0l10 5q1 2 3 4z'], ...], b: [left, right, top, bottom] }      SVG paths, 20 units are one pixel
 //   style   '#rrggbb' or '#rrggbbaa' | { g: 'l' or 'r', m: matrix, s: [[offset, colour], ...], f: focus } | { i: imageId, m, r: repeat } | { w: width, c: colour, k: cap, j: join }
-//   morph   { from: shape, to: shape }    sprite { f: [[op, ...], ...], l: { label: frame }, a: [[frame, mp3 as base64], ...] }    image { src: data address, mask: data address }
+//   morph   { from: shape, to: shape }    sprite { f: [[op, ...], ...], l: { label: frame }, a: [[frame, mp3 as base64], ...], s: { frame: [[what, on, ...values], ...] } }    image { src: data address, mask: data address }
+//           s are the little scripts of the frames (see scripts.js): stop, gotoAndPlay, playFlyingObject, playSpecialEffect ...
+//   text    { text, size, c: colour, al: 1 right 2 middle, b: [left, right, top, bottom], bold, font }                  a field whose words can change
 //   op      [depth, id, { m: matrix, c: colour change, n: name, k: covers up to depth, r: morph position, b: blend, x: filters, h: hidden }] | [depth] removes | [0, soundId] plays
 const fs = require('fs'), path = require('path'), zlib = require('zlib');
 const { parse, morphAt } = require('../../studio/web/swf.js'), { unpack } = require('../../studio/mods.js'), readTable = require('../../studio/table.js');
-const FROM = path.join(__dirname, '../../KodaAsset/web/cdn/swf/latest/swf'), TO = path.join(__dirname, '..', 'assets'), VERSION = 1;
+const FROM = path.join(__dirname, '../../KodaAsset/web/cdn/swf/latest/swf'), TO = path.join(__dirname, '..', 'assets'), VERSION = 2;
+const scripts = require('./scripts.js'), texts = require('./text.js');
 const FOLDERS = ['scenes', 'actions', 'skills', 'enemies', 'pets', 'items', 'npc', 'maps', 'icons'];
 
 const r = (v, n) => +v.toFixed(n), mat = m => [r(m[0], 4), r(m[1], 4), r(m[2], 4), r(m[3], 4), r(m[4], 2), r(m[5], 2)], hex = c => '#' + [c[0], c[1], c[2]].concat(c[3] < 1 ? [c[3] * 255] : []).map(v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('');
@@ -46,30 +49,43 @@ function image(c) {
   const o = { src: 'data:image/jpeg;base64,' + j.toString('base64') }; if (c.alpha && c.alpha.length) { const a = zlib.inflateSync(c.alpha), [w, h] = jpgSize(j); if (a.length >= w * h) { const px = Buffer.alloc(w * h * 4, 255); for (let i = 0; i < w * h; i++) px[i * 4 + 3] = a[i]; o.mask = png(w, h, px, 4); } } return o;
 }
 const colour = c => c.slice(0, 4).map(v => r(v, 3)).concat(c.slice(4)), filter = f => f.t === 'matrix' ? null : { t: f.t[0], c: f.c && hex(f.c), x: r(f.x, 1), y: r(f.y, 1), dx: f.dx ? r(f.dx, 1) : undefined, dy: f.dy ? r(f.dy, 1) : undefined, s: f.s, inner: f.inner ? 1 : undefined };
-function sprite(c, chars) {
+const DROP = new Set(['onAttackHit', 'onActionFinish', 'if']);   // the rules on the server take care of these
+function sprite(c, chars, todo) {
   const have = new Map(), o = { f: c.frames.map(f => f.map(p => {
     if (p.op === 'sound') return p.stop ? null : [0, p.id]; if (p.op === 'remove') return [p.depth]; const e = {};
     if (p.m) e.m = mat(p.m); if (p.cx) e.c = colour(p.cx); if (p.name) e.n = p.name; if (p.clip) e.k = p.clip; if (p.ratio !== undefined && p.id && chars[p.id] && chars[p.id].t === 'morph') e.r = r(p.ratio, 3); else if (p.ratio && !p.id) e.r = r(p.ratio, 3); if (p.blend > 1) e.b = p.blend; else if (p.blend !== undefined && have.get(p.depth) > 1) e.b = 0; if (p.blend !== undefined) have.set(p.depth, p.blend); if (p.filters) e.x = p.filters.map(filter).filter(Boolean); if (p.visible === false) e.h = 1; else if (p.visible) e.h = 0;
     return [p.depth, p.op === 'move' ? 0 : p.id || 0, e].concat(p.op === 'replace' ? [1] : []); }).filter(Boolean)) };
-  if (Object.keys(c.labels).length) o.l = c.labels; if (c.tune) o.a = c.tune.map(t => [t.at, Buffer.concat(t.parts).toString('base64')]); return o;
+  if (Object.keys(c.labels).length) o.l = c.labels; if (c.tune) o.a = c.tune.map(t => [t.at, Buffer.concat(t.parts).toString('base64')]); if (todo) { const s = {}; for (const n in todo) { const l = todo[n].filter(q => !DROP.has(q[0])); if (l.length) s[n - 1] = l; } if (Object.keys(s).length) o.s = s; } return o;
 }
 function convert(swf, only, whole) {
-  const m = parse(swf); if (only) for (const k in m.symbols) if (!only.includes(k)) delete m.symbols[k];
+  const m = parse(swf), words = texts(swf), acts = scripts(swf), todo = {}; for (const id in words) m.chars[id] = { t: 'text', out: words[id] };
+  for (const k in m.symbols) { const a = acts[k.split(/[.:]/).pop()]; if (a) todo[m.symbols[k]] = a; }
+  if (only) for (const k in m.symbols) if (!only.includes(k)) delete m.symbols[k];
   const chars = {}, start = new Set(Object.values(m.symbols).filter(id => id && m.chars[id])), seen = new Set();
   const add = id => { if (seen.has(id) || !m.chars[id]) return; seen.add(id); const c = m.chars[id];
-    if (c.t === 'shape') { chars[id] = shape(c.paths, c.bounds); for (const p of c.paths) if (p.fill && p.fill.t === 'bitmap') add(p.fill.id); } else if (c.t === 'morph') { const p = [0, 1].map(t => morphAt(c, t)); chars[id] = p[0].length === p[1].length ? { from: shape(p[0], c.bounds), to: shape(p[1], c.end) } : shape(p[0], c.bounds); }
-    else if (c.t === 'image') { try { chars[id] = image(c); } catch (e) { chars[id] = { src: '' }; } } else if (c.t === 'sound') { if (c.mp3) chars[id] = { mp3: Buffer.from(c.data).toString('base64') }; } else { for (const f of c.frames) for (const p of f) if (p.id) add(p.id); chars[id] = sprite(c, m.chars); } };
+    if (c.t === 'text') chars[id] = c.out; else if (c.t === 'shape') { chars[id] = shape(c.paths, c.bounds); for (const p of c.paths) if (p.fill && p.fill.t === 'bitmap') add(p.fill.id); } else if (c.t === 'morph') { const p = [0, 1].map(t => morphAt(c, t)); chars[id] = p[0].length === p[1].length ? { from: shape(p[0], c.bounds), to: shape(p[1], c.end) } : shape(p[0], c.bounds); }
+    else if (c.t === 'image') { try { chars[id] = image(c); } catch (e) { chars[id] = { src: '' }; } } else if (c.t === 'sound') { if (c.mp3) chars[id] = { mp3: Buffer.from(c.data).toString('base64') }; } else { for (const f of c.frames) for (const p of f) if (p.id) add(p.id); chars[id] = sprite(c, m.chars, todo[id]); } };
   start.forEach(add); m.chars[0] = m.main; const symbols = { ...m.symbols }; for (const k in symbols) if (!chars[symbols[k]]) delete symbols[k];
-  if (!Object.keys(symbols).length || whole) { m.main.frames.flat().forEach(p => p.id && add(p.id)); chars[0] = sprite(m.main, m.chars); symbols.main = 0; }
+  if (!Object.keys(symbols).length || whole) { m.main.frames.flat().forEach(p => p.id && add(p.id)); chars[0] = sprite(m.main, m.chars, todo[0]); symbols.main = 0; }
   return { v: VERSION, fps: r(m.fps, 2), symbols, chars };
 }
 // the battle places and the music are taken out of the big library, one file each
 const SCENES = { arena: 'arena_bg', battle: 'BattleBG', clan: 'MC_Clan_Battle_BG', practice: 'practice_bg', engage: 'engage_bg' }, MUSIC = { village: 'MainMusic', battle: 'BattleBGM' };
 function scenes() {
+  { const main = unpack(fs.readFileSync(path.join(FROM, '..', 'koda.swf'))), out = path.join(TO, 'scenes'), L = 'ninjasaga.linkage.'; fs.mkdirSync(out, { recursive: true }); // the battle screen itself: buttons, bars, numbers, the talking box
+    for (const [n, list] of Object.entries({ screen: [L + 'BattleDoc'], talk: [L + 'DialogueDoc'] })) fs.writeFileSync(path.join(out, n + '.json.gz'), zlib.gzipSync(JSON.stringify(convert(main, list)), { level: 9 })); }
   const swf = unpack(fs.readFileSync(path.join(FROM, 'library', 'library.swf'))), out = path.join(TO, 'scenes'); fs.mkdirSync(out, { recursive: true });
   for (const [n, s] of Object.entries(SCENES)) fs.writeFileSync(path.join(out, n + '.json.gz'), zlib.gzipSync(JSON.stringify(convert(swf, [s])), { level: 9 }));
   const m = parse(swf); for (const [n, s] of Object.entries(MUSIC)) { const c = m.chars[m.symbols[s]]; if (c && c.mp3) fs.writeFileSync(path.join(out, n + '.mp3'), c.data); else console.log('no music', n); }
-  console.log('scenes and music done'); return 0;
+  itemIcons(); console.log('scenes and music done'); return 0;
+}
+// the pictures of the items lie in a few collections: one file each here
+function itemIcons() {
+  const dir = path.join(FROM, 'library/item_icons'), out = path.join(TO, 'items'); fs.mkdirSync(out, { recursive: true }); let n = 0;
+  for (const f of fs.readdirSync(dir).filter(x => x.endsWith('.swf')).map(x => path.join(dir, x)).concat(path.join(FROM, 'library/library.swf'))) {
+    const swf = unpack(fs.readFileSync(f)), names = Object.keys(parse(swf).symbols).filter(k => /^item_\d+$/.test(k)); if (!names.length) continue; const all = convert(swf, names);
+    for (const k of names) { const to = path.join(out, k + '.json.gz'), chars = {}, add = id => { const c = all.chars[id]; if (!c || chars[id]) return; chars[id] = c; for (const p of [...(c.d || []), ...((c.from || {}).d || [])]) if (p[0] && p[0].i !== undefined) add(p[0].i); for (const fr of c.f || []) for (const p of fr) if (p[1]) add(p[1]); }; add(all.symbols[k]); if (!all.chars[all.symbols[k]] || (f.endsWith('library.swf') && fs.existsSync(to))) continue; fs.writeFileSync(to, zlib.gzipSync(JSON.stringify({ v: VERSION, fps: all.fps, symbols: { icon: all.symbols[k] }, chars }), { level: 9 })); n++; } }
+  console.log(n + ' item pictures');
 }
 function folder(name, part = 0, parts = 1) {
   if (name === 'scenes') return scenes();

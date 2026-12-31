@@ -12,3 +12,4 @@ newgame/assets/
 newgame/save/
 newgame/*.exe
 newgame/server/*.exe
+!newgame/ninja.exe

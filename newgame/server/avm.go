@@ -781,7 +781,13 @@ func (r *run) go_() (done bool, result any) {
 				}
 				for _, h := range r.m.except {
 					if r.pc-1 >= r.m.at[h.from] && r.pc-1 < r.m.at[h.to] {
-						r.v.depth, r.st, r.scope, r.pc = r.depth, []any{t.v}, nil, r.m.at[h.target]
+						x := t.v
+						if text, ok := x.(string); ok { // an error of the machine: scripts want to read its message
+							e := newObj("message", text)
+							e.put("getStackTrace", &function{name: "getStackTrace", native: func(any, []any) any { return text }})
+							x = e
+						}
+						r.v.depth, r.st, r.scope, r.pc = r.depth, []any{x}, nil, r.m.at[h.target]
 						done = false
 						return
 					}

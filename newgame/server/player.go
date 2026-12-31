@@ -15,11 +15,23 @@ import (
 )
 
 type Equip struct {
-	Weapon  string   `json:"weapon"`
-	Clothes string   `json:"clothes"`
-	Back    string   `json:"back"`
-	Jutsu   []string `json:"jutsu"`
+	Weapon    string   `json:"weapon"`
+	Clothes   string   `json:"clothes"`
+	Back      string   `json:"back"`
+	Accessory string   `json:"accessory"`
+	Jutsu     []string `json:"jutsu"`
 }
+
+// Points are the element points: they do what they did in the old game (more HP, dodge, speed, critical hits, chakra).
+type Points struct {
+	Fire      int `json:"fire"`
+	Water     int `json:"water"`
+	Wind      int `json:"wind"`
+	Earth     int `json:"earth"`
+	Lightning int `json:"lightning"`
+}
+
+func (p Points) sum() int { return p.Fire + p.Water + p.Wind + p.Earth + p.Lightning }
 
 // Player is one saved character.
 type Player struct {
@@ -27,7 +39,9 @@ type Player struct {
 	Name       string              `json:"name"`
 	Gender     int                 `json:"gender"`
 	Level      int                 `json:"level"`
-	XP         int                 `json:"xp"`
+	XP         int                 `json:"xp"` // all XP ever earned, as in the old game
+	Rank       int                 `json:"rank"`
+	Points     Points              `json:"points"` // one for every level, put into an element
 	Gold       int                 `json:"gold"`
 	Token      int                 `json:"token"`
 	Hair       string              `json:"hair"`
@@ -36,6 +50,8 @@ type Player struct {
 	Skin       string              `json:"skin"`
 	Equip      Equip               `json:"equip"`
 	Owned      map[string][]string `json:"owned"` // jutsu, weapons, clothes, backs, hair
+	Items      map[string]int      `json:"items"`
+	Missions   map[string]int      `json:"missions"`
 	Wins       map[string]int      `json:"wins"`
 	Events     map[string]int      `json:"events"` // how many fights of an event are won
 	Lost       int                 `json:"lost"`
@@ -74,6 +90,12 @@ func (p *Player) fill() {
 	if p.Events == nil {
 		p.Events = map[string]int{}
 	}
+	if p.Items == nil {
+		p.Items = map[string]int{}
+	}
+	if p.Missions == nil {
+		p.Missions = map[string]int{}
+	}
 	if p.Equip.Jutsu == nil {
 		p.Equip.Jutsu = []string{}
 	}
@@ -87,6 +109,10 @@ func importOld(file string, c *Content) map[string]*Player {
 		Gender    int    `json:"gender"`
 		Level     int    `json:"level"`
 		XP        int    `json:"xp"`
+		Rank      int    `json:"rank"`
+		Elements  []int  `json:"elements"`
+		Items     any2   `json:"items"`
+		Accs      any2   `json:"accessories"`
 		Gold      int    `json:"gold"`
 		Token     int    `json:"token"`
 		Hair      string `json:"hair"`
@@ -99,6 +125,7 @@ func importOld(file string, c *Content) map[string]*Player {
 			Weapon string `json:"weapon"`
 			Set    string `json:"bodySet"`
 			Back   string `json:"backItem"`
+			Acc    string `json:"accessory"`
 			Jutsu  any2   `json:"jutsu"`
 		} `json:"equip"`
 	}
@@ -125,24 +152,23 @@ func importOld(file string, c *Content) map[string]*Player {
 	known := func(kind, front string, l []string) []string {
 		o := []string{}
 		for _, n := range l {
-			_, gear := c.Gear[kind][front+n]
-			_, jutsu := c.Jutsu[front+n]
-			if gear || kind == "jutsu" && jutsu {
+			if _, ok := c.row(kind, front+n); ok {
 				o = append(o, front+n)
 			}
 		}
 		return o
 	}
 	styles := map[string][]string{}
-	for id, h := range c.Gear["hair"] {
-		styles[h.Old] = append(styles[h.Old], id)
+	for id, h := range c.Rows["hair"] {
+		o := Row2(h).str("old")
+		styles[o] = append(styles[o], id)
 	}
 	for id, r := range rows {
-		p := &Player{ID: id, Name: r.Name, Gender: r.Gender, Level: max(1, r.Level), XP: 0, Gold: max(0, r.Gold), Token: max(0, r.Token), Hair: r.Hair, HairColor: "#2a2626", HairColor2: "#4a4340", Skin: "#ffd0a6"}
-		p.Owned = map[string][]string{"jutsu": known("jutsu", "skill", list(r.Skills)), "weapons": known("weapons", "wpn", list(r.Weapons)), "clothes": known("clothes", "set", list(r.Sets)), "backs": known("backs", "back", list(r.Backs)), "hair": {r.Hair}}
+		p := &Player{ID: id, Name: r.Name, Gender: r.Gender, Level: max(1, r.Level), XP: max(r.XP, xpFor(r.Level)), Rank: max(1, r.Rank), Gold: max(0, r.Gold), Token: max(0, r.Token), Hair: r.Hair, HairColor: "#2a2626", HairColor2: "#4a4340", Skin: "#ffd0a6"}
+		p.Owned = map[string][]string{"jutsu": known("jutsu", "skill", list(r.Skills)), "weapons": known("weapons", "wpn", list(r.Weapons)), "clothes": known("clothes", "set", list(r.Sets)), "backs": known("backs", "back", list(r.Backs)), "accessories": known("accessories", "acsy", list(r.Accs)), "hair": {r.Hair}}
 		for _, n := range list(r.Hairs) {
 			for _, h := range styles[n] {
-				if c.Gear["hair"][h].Gender == r.Gender && h != r.Hair {
+				if x, _ := c.row("hair", h); x.int("gender") == r.Gender && h != r.Hair {
 					p.Owned["hair"] = append(p.Owned["hair"], h)
 				}
 			}
@@ -159,18 +185,32 @@ func importOld(file string, c *Content) map[string]*Player {
 			if kind == "clothes" {
 				n += "_" + strconv.Itoa(r.Gender)
 			}
-			for _, k := range sortedKeys(c.Gear[kind]) {
-				if c.Gear[kind][k].Asset == n {
+			for _, k := range sortedKeys(c.Rows[kind]) {
+				if x, _ := c.row(kind, k); x.str("asset") == n {
 					return k
 				}
 			}
+			if _, ok := c.row(kind, name); ok {
+				return name
+			}
 			return ""
 		}
-		p.Equip = Equip{Weapon: worn("weapons", r.Equipment.Weapon), Clothes: worn("clothes", r.Equipment.Set), Back: worn("backs", r.Equipment.Back), Jutsu: known("jutsu", "skill", list(r.Equipment.Jutsu))}
+		p.Equip = Equip{Weapon: worn("weapons", r.Equipment.Weapon), Clothes: worn("clothes", r.Equipment.Set), Back: worn("backs", r.Equipment.Back), Accessory: worn("accessories", r.Equipment.Acc), Jutsu: known("jutsu", "skill", list(r.Equipment.Jutsu))}
+		if e := r.Elements; len(e) == 5 {
+			p.Points = Points{Fire: max(0, e[0]), Water: max(0, e[1]), Wind: max(0, e[2]), Earth: max(0, e[3]), Lightning: max(0, e[4])}
+		}
+		var bag []any
+		_ = json.Unmarshal(r.Items, &bag)
+		p.fill()
+		for _, v := range bag {
+			if _, ok := c.row("items", "item"+fmt.Sprint(v)); ok {
+				p.Items["item"+fmt.Sprint(v)]++
+			}
+		}
 		if n := c.settings.JutsuSlots; len(p.Equip.Jutsu) > n {
 			p.Equip.Jutsu = p.Equip.Jutsu[:n]
 		}
-		for kind, id := range map[string]string{"weapons": p.Equip.Weapon, "clothes": p.Equip.Clothes, "backs": p.Equip.Back} {
+		for kind, id := range map[string]string{"weapons": p.Equip.Weapon, "clothes": p.Equip.Clothes, "backs": p.Equip.Back, "accessories": p.Equip.Accessory} {
 			if id != "" && !slices.Contains(p.Owned[kind], id) {
 				p.Owned[kind] = append(p.Owned[kind], id)
 			}
@@ -182,39 +222,74 @@ func importOld(file string, c *Content) map[string]*Player {
 	return out
 }
 
-// dress gives the first clothes and weapon to a character without any
+// dress gives the first clothes, weapon and jutsu to a character without any
 func (c *Content) dress(x *Player) {
-	if _, ok := c.Gear["weapons"][x.Equip.Weapon]; !ok {
-		if l := c.sorted("weapons", func(Gear) bool { return true }); len(l) > 0 {
-			x.Equip.Weapon = l[0].ID
-			x.Owned["weapons"] = append(x.Owned["weapons"], l[0].ID)
+	take := func(kind string, now *string, keep func(Row2) bool) {
+		if _, ok := c.row(kind, *now); ok {
+			return
+		}
+		if l := c.sorted(kind, keep); len(l) > 0 {
+			*now = l[0]
+			if !slices.Contains(x.Owned[kind], l[0]) {
+				x.Owned[kind] = append(x.Owned[kind], l[0])
+			}
 		}
 	}
-	if _, ok := c.Gear["clothes"][x.Equip.Clothes]; !ok {
-		if l := c.sorted("clothes", func(g Gear) bool { return g.fits(x.Gender) }); len(l) > 0 {
-			x.Equip.Clothes = l[0].ID
-			x.Owned["clothes"] = append(x.Owned["clothes"], l[0].ID)
-		}
+	take("weapons", &x.Equip.Weapon, func(Row2) bool { return true })
+	take("clothes", &x.Equip.Clothes, func(r Row2) bool { return r.fits(x.Gender) })
+	if len(x.Equip.Jutsu) == 0 && len(x.Owned["jutsu"]) == 0 {
+		x.Owned["jutsu"] = []string{firstJutsu}
+		x.Equip.Jutsu = []string{firstJutsu}
 	}
 }
 
-func (s Settings) need(level int) int {
-	return int(math.Round(s.XPBase * math.Pow(float64(level), s.XPPower)))
+const firstJutsu = "skill13" // what every new ninja of the old game knows
+
+// The levels of the old game: every level v takes v * 130 * 50^(v/50) XP more.
+func xpFor(level int) int {
+	n := 0
+	for v := 1; v < level; v++ {
+		n += int(math.Round(float64(v) * 130 * math.Pow(50, float64(v)/50)))
+	}
+	return n
+}
+func levelFor(xp int) int {
+	l := 1
+	for l < 100 && xp >= xpFor(l+1) {
+		l++
+	}
+	return l
 }
 
-// gain gives XP and raises the level as often as it is enough. It says how many levels were gained.
+var ranks = []string{"Student", "Genin", "Chunin", "Talented Chunin", "Jounin", "Talented Jounin", "Special Jounin", "Talented Special Jounin", "Ninja Tutor", "Senior Ninja Tutor"}
+
+// cap is the highest level of a rank; an exam opens the next one
+func (s Settings) cap(rank int) int {
+	if !s.LevelCaps {
+		return s.MaxLevel
+	}
+	switch {
+	case rank < 2:
+		return min(20, s.MaxLevel)
+	case rank < 4:
+		return min(40, s.MaxLevel)
+	case rank < 6:
+		return min(60, s.MaxLevel)
+	case rank < 8:
+		return min(80, s.MaxLevel)
+	}
+	return s.MaxLevel
+}
+
+// gain gives XP and raises the level. It says how many levels were gained. At the cap of a rank there is no more XP, as before.
 func (p *Player) gain(s Settings, xp int) int {
-	up := 0
+	if p.Level >= s.cap(p.Rank) {
+		return 0
+	}
+	was := p.Level
 	p.XP += xp
-	for p.Level < s.MaxLevel && p.XP >= s.need(p.Level) {
-		p.XP -= s.need(p.Level)
-		p.Level++
-		up++
-	}
-	if p.Level >= s.MaxLevel {
-		p.XP = 0
-	}
-	return up
+	p.Level = max(p.Level, min(levelFor(p.XP), s.cap(p.Rank)))
+	return p.Level - was
 }
 
 func goodName(n string) (string, error) {
@@ -225,19 +300,19 @@ func goodName(n string) (string, error) {
 	return n, nil
 }
 
-func (c *Content) sorted(kind string, keep func(Gear) bool) []Gear {
-	o := []Gear{}
-	for _, g := range c.Gear[kind] {
-		if keep(g) {
-			o = append(o, g)
+func (c *Content) sorted(kind string, keep func(Row2) bool) []string {
+	o := []string{}
+	for id, g := range c.Rows[kind] {
+		if keep(Row2(g)) {
+			o = append(o, id)
 		}
 	}
-	slices.SortFunc(o, func(a, b Gear) int {
-		x, y := number(a.ID), number(b.ID)
-		if a.Level != b.Level {
-			return a.Level - b.Level
+	slices.SortFunc(o, func(a, b string) int {
+		x, y := Row2(c.Rows[kind][a]).int("level"), Row2(c.Rows[kind][b]).int("level")
+		if x != y {
+			return x - y
 		}
-		return x - y
+		return number(a) - number(b)
 	})
 	return o
 }
@@ -250,8 +325,8 @@ func (p *Players) Create(c *Content, name string, gender int, hair string) (*Pla
 	if gender != 0 && gender != 1 {
 		return nil, errors.New("choose a boy or a girl")
 	}
-	h, ok := c.Gear["hair"][hair]
-	if !ok && !strings.HasSuffix(hair, "_"+strconv.Itoa(gender)) || ok && h.Gender != gender {
+	h, ok := c.row("hair", hair)
+	if !ok && !strings.HasSuffix(hair, "_"+strconv.Itoa(gender)) || ok && h.int("gender") != gender {
 		return nil, errors.New("choose a hairstyle")
 	}
 	id := 1
@@ -260,41 +335,24 @@ func (p *Players) Create(c *Content, name string, gender int, hair string) (*Pla
 			id = n + 1
 		}
 	}
-	x := &Player{ID: strconv.Itoa(id), Name: name, Gender: gender, Level: 1, Gold: 500, Hair: hair, HairColor: "#2a2626", HairColor2: "#4a4340", Skin: "#ffd0a6"}
+	x := &Player{ID: strconv.Itoa(id), Name: name, Gender: gender, Level: 1, Rank: 1, Gold: 500, Hair: hair, HairColor: "#2a2626", HairColor2: "#4a4340", Skin: "#ffd0a6"}
 	x.fill()
 	x.Owned["hair"] = []string{hair}
 	c.dress(x)
-	best := "" // the cheapest jutsu to begin with
-	for _, k := range sortedKeys(c.Jutsu) {
-		if j := c.Jutsu[k]; j.Shop && j.Level <= 1 && j.Damage > 0 && (best == "" || j.Damage < c.Jutsu[best].Damage) {
-			best = k
-		}
-	}
-	if best != "" {
-		x.Owned["jutsu"], x.Equip.Jutsu = []string{best}, []string{best}
-	}
 	p.All[x.ID] = x
 	return x, p.save()
 }
 
+var goods = []string{"jutsu", "weapons", "clothes", "backs", "accessories", "hair", "items"}
+
 func (p *Players) Buy(c *Content, x *Player, kind, id string) error {
-	var level, gold, token int
-	var shop bool
-	if kind == "jutsu" {
-		j, ok := c.Jutsu[id]
-		if !ok {
-			return errors.New("there is no such jutsu")
-		}
-		level, gold, token, shop = j.Level, j.Gold, j.Token, j.Shop
-	} else {
-		g, ok := c.Gear[kind][id]
-		if !ok {
-			return errors.New("there is no such thing")
-		}
-		level, gold, token, shop = g.Level, g.Gold, g.Token, g.Shop
-		if (kind == "clothes" || kind == "hair") && !g.fits(x.Gender) {
-			return errors.New("this does not fit your character")
-		}
+	r, ok := c.row(kind, id)
+	if !ok || !slices.Contains(goods, kind) {
+		return errors.New("there is no such thing")
+	}
+	level, gold, token, shop := r.int("level"), r.int("gold"), r.int("token"), r.yes("shop")
+	if (kind == "clothes" || kind == "hair") && !r.fits(x.Gender) {
+		return errors.New("this does not fit your character")
 	}
 	if slices.Contains(x.Owned[kind], id) {
 		return errors.New("you already have this")
@@ -313,7 +371,11 @@ func (p *Players) Buy(c *Content, x *Player, kind, id string) error {
 		x.Gold -= gold
 		x.Token -= token
 	}
-	x.Owned[kind] = append(x.Owned[kind], id)
+	if kind == "items" {
+		x.Items[id]++
+	} else {
+		x.Owned[kind] = append(x.Owned[kind], id)
+	}
 	return p.save()
 }
 
@@ -326,8 +388,10 @@ func (p *Players) Wear(c *Content, x *Player, kind, id string) error {
 		x.Equip.Weapon = id
 	case "backs":
 		x.Equip.Back = id
+	case "accessories":
+		x.Equip.Accessory = id
 	case "clothes":
-		if id == "" || !c.Gear["clothes"][id].fits(x.Gender) {
+		if r, ok := c.row("clothes", id); !ok || !r.fits(x.Gender) {
 			return errors.New("this does not fit your character")
 		}
 		x.Equip.Clothes = id
@@ -363,30 +427,31 @@ type Reward struct {
 	Event  bool     `json:"eventDone"`
 }
 
-func (p *Players) Finish(c *Content, x *Player, b *Battle) (Reward, error) {
+// Finish writes the end of a fight into the player: XP and gold of the enemies, used items, and the gift of an event.
+func (p *Players) Finish(c *Content, x *Player, b *Session) (Reward, error) {
 	r := Reward{Gifts: []string{}}
-	if !b.Win {
-		if !b.Fled {
+	for id, n := range b.fight.used {
+		if x.Items[id] -= n; x.Items[id] <= 0 {
+			delete(x.Items, id)
+		}
+	}
+	if b.fight.over != "won" {
+		if b.fight.over == "lost" {
 			x.Lost++
 		}
 		return r, p.save()
 	}
-	for _, e := range b.enemies {
-		r.XP += int(float64(e.XP) * c.settings.XPRate / 100)
-		r.Gold += int(float64(e.Gold) * c.settings.GoldRate / 100)
-		x.Wins[e.ID]++
+	r.XP, r.Gold = int(b.fight.xp*c.settings.XPRate/100), int(b.fight.gold*c.settings.GoldRate/100)
+	for _, id := range b.enemies {
+		x.Wins[id]++
 	}
-	if ev, ok := c.Events[b.Event]; ok {
+	if ev, ok := c.Events[b.event]; ok {
 		x.Events[ev.ID]++
 		if x.Events[ev.ID] >= len(ev.Fights) {
 			r.Event = true
 			r.XP, r.Gold, r.Token = r.XP+ev.XP, r.Gold+ev.Gold, ev.Token
-			for _, g := range ev.Gifts { // "weapons/12"
-				kind, id, _ := strings.Cut(g, "/")
-				_, gear := c.Gear[kind][id]
-				_, jutsu := c.Jutsu[id]
-				if (gear || kind == "jutsu" && jutsu) && !slices.Contains(x.Owned[kind], id) {
-					x.Owned[kind] = append(x.Owned[kind], id)
+			for _, g := range ev.Gifts { // "weapons/wpn12"
+				if x.give(c, g) {
 					r.Gifts = append(r.Gifts, g)
 				}
 			}
@@ -395,16 +460,49 @@ func (p *Players) Finish(c *Content, x *Player, b *Battle) (Reward, error) {
 			}
 		}
 	}
+	x.earn(c, &r)
+	return r, p.save()
+}
+func (x *Player) earn(c *Content, r *Reward) {
 	x.Gold += r.Gold
 	x.Token += r.Token
 	r.Levels = x.gain(c.settings, r.XP)
-	return r, p.save()
+}
+func (x *Player) give(c *Content, gift string) bool {
+	kind, id, _ := strings.Cut(gift, "/")
+	if _, ok := c.row(kind, id); !ok || !slices.Contains(goods, kind) {
+		return false
+	}
+	if kind == "items" {
+		x.Items[id]++
+		return true
+	}
+	if slices.Contains(x.Owned[kind], id) {
+		return false
+	}
+	x.Owned[kind] = append(x.Owned[kind], id)
+	return true
 }
 
-func number(id string) int {
-	n, _ := strconv.Atoi(strings.TrimLeft(id, "abcdefghijklmnopqrstuvwxyz_"))
-	return n
+// Spend puts free points into the elements; the old game gives one for every level
+func (p *Players) Spend(x *Player, n Points) error {
+	if min(n.Fire, n.Water, n.Wind, n.Earth, n.Lightning) < 0 {
+		return errors.New("points cannot be less than nothing")
+	}
+	if n.sum() > x.Level {
+		return fmt.Errorf("you have %d points", x.Level)
+	}
+	x.Points = n
+	return p.save()
 }
 
-// fits: clothes and hair are for boys (0), girls (1) or both (2)
-func (g Gear) fits(gender int) bool { return g.Gender == 2 || g.Gender == gender }
+// Ninja is the player as the original rules want to know them
+func (x *Player) ninja(c *Content) Ninja {
+	set := x.Equip.Clothes
+	items := map[string]int{}
+	for k, n := range x.Items {
+		items[k] = n
+	}
+	return Ninja{Name: x.Name, Level: x.Level, XP: x.XP, Gold: x.Gold, Rank: x.Rank, Gender: x.Gender, Fire: x.Points.Fire, Water: x.Points.Water, Wind: x.Points.Wind, Earth: x.Points.Earth, Lightning: x.Points.Lightning,
+		Weapon: x.Equip.Weapon, Back: x.Equip.Back, Clothes: strings.TrimSuffix(set, "f"), Hair: x.Hair, Accessory: x.Equip.Accessory, Jutsu: slices.Clone(x.Equip.Jutsu), Items: items, Row: c.raw}
+}

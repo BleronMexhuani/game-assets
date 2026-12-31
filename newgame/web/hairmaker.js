@@ -1,0 +1,53 @@
+// Makes a new hairstyle out of one that exists: pull at it with the mouse, make it bigger or change its colours.
+// The result is a file in the folder mods/hair, the same as in the studio of the old game, so both games show it.
+import * as E from './engine.js';
+import { $, el, state, post, reload, setPlayer, toast, attempt, open, close, ask, hairColours } from './core.js';
+import { choose } from './admin.js';
+
+const inv = m => { const d = m[0] * m[3] - m[1] * m[2] || 1e-9; return [m[3] / d, -m[1] / d, -m[2] / d, m[0] / d, (m[2] * m[5] - m[3] * m[4]) / d, (m[1] * m[4] - m[0] * m[5]) / d]; }, on = (m, x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+const four = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)).concat(h.length > 7 ? parseInt(h.slice(7, 9), 16) / 255 : 1), hex = c => '#' + c.slice(0, 3).map(v => Math.round(v).toString(16).padStart(2, '0')).join('');
+// "M10 20l5 5q1 1 2 2z" in twentieths of a point -> [[[x, y], [x, y], [cx, cy, x, y]]]
+export function parse(d) {
+  const subs = []; let s = null, x = 0, y = 0; for (const [, c, v] of d.matchAll(/([a-zA-Z])([^a-zA-Z]*)/g)) { const n = (v.match(/-?\d*\.?\d+/g) || []).map(Number), low = c === c.toLowerCase(); if (/z/i.test(c)) continue; const size = /q/i.test(c) ? 4 : 2;
+    for (let i = 0; i + size <= n.length; i += size) { const p = n.slice(i, i + size).map((q, k) => low ? q + (k % 2 ? y : x) : q); x = p[size - 2]; y = p[size - 1]; const e = p.map(q => q / 20); if (/m/i.test(c) && !i) subs.push(s = [e]); else s.push(e); } } return subs; }
+const paths = char => char.d.map(([s, d]) => ({ ...(typeof s === 'string' ? { fill: { t: 'solid', c: four(s) } } : s.w !== undefined ? { line: { w: s.w, c: four(s.c), cap: s.k || 'round', join: s.j || 'round' } } : s.g ? { fill: { t: s.g === 'l' ? 'linear' : 'radial', m: s.m, stops: s.s.map(([o, c]) => [o, four(c)]), ...(s.f ? { focal: s.f } : {}) } } : { fill: { t: 'image', id: s.i, m: s.m, repeat: !!s.r } }), subs: parse(d) }));
+
+export async function hairmaker(id, done) {
+  const own = id && state.content.ownHair[id];
+  if (!own) return choose('hair', r => attempt(() => make(r.studio ? state.content.ownHair[r.id].base : r.id, r.studio ? structuredClone(state.content.ownHair[r.id].shapes) : {}, null, done)), 'Which hairstyle do you start from?');
+  await attempt(() => make(own.base, structuredClone(own.shapes), { id: own.id, name: own.name }, done));
+}
+async function make(base, shapes, old, done) {
+  const gender = +base.split('_')[1], file = await E.load('items/hair_' + base), body = await E.load('actions/action_base'), face = await E.load('items/face_01_' + gender), first = {}, undo = [], c = el('canvas.maker'), look = { ...(state.player || {}) }; let size = 26, stamp = 0, spots = [], grab = null, view = null, at = null;
+  const now = i => shapes[i] || first[i] || (first[i] = paths(file.chars[i])), head = new E.Clip(body, E.symbol(body, 'Head'));
+  const keep = () => { undo.push(structuredClone(shapes)); if (undo.length > 40) undo.shift(); }, own = i => shapes[i] = shapes[i] || structuredClone(now(i));
+  const slots = {}; async function gear() { stamp++; const f = await E.hairFile('x', { ownHair: { x: { base, shapes } } }); f.key = 'maker/' + stamp; for (const s of ['hair', 'back_hair']) { const n = E.symbol(f, s); slots[s] = n === undefined ? null : { clip: new E.Clip(f, n) }; } slots.face = { clip: new E.Clip(face, E.symbol(face, 'face')) }; }
+  const W = 430, H = 400;
+  function find() { // where every drawing of the hair lies on the screen
+    spots = []; const seen = new Set(), walk = (clip, m, name) => { for (const o of clip.list.values()) { const q = E.mul(m, o.m), n = o.n || name; if (o.clip) walk(o.clip, q, n); else if (o.char.d && o.char.d.length && !seen.has(o.id)) { seen.add(o.id); spots.push({ id: o.id, m: q, n }); } } };
+    for (const s of ['back_hair', 'hair']) { const o = head.find(s); if (o && slots[s]) walk(slots[s].clip, E.mul(view, o.m), ''); }
+  }
+  let waiting = false; const draw = () => { if (waiting) return; waiting = true; requestAnimationFrame(async () => { waiting = false; await gear(); if (!view) { const b = [1e9, 1e9, -1e9, -1e9]; view = [1, 0, 0, 1, 0, 0]; find(); for (const s of spots) for (const p of now(s.id)) for (const u of p.subs) for (const e of u) { const [x, y] = on(s.m, e[e.length - 2], e[e.length - 1]); b[0] = Math.min(b[0], x); b[1] = Math.min(b[1], y); b[2] = Math.max(b[2], x); b[3] = Math.max(b[3], y); } if (!spots.length) throw toast('This file holds no hair that can be changed.', true); const k = Math.min(5, (W - 90) / (b[2] - b[0]), (H - 90) / (b[3] - b[1])); view = [k, 0, 0, k, W / 2 - k * (b[0] + b[2]) / 2, H / 2 - k * (b[1] + b[3]) / 2]; find(); colours(); }
+    const k = Math.min(2, devicePixelRatio * 1.5); c.width = W * k; c.height = H * k; const x = c.getContext('2d'); x.setTransform(k, 0, 0, k, 0, 0); x.save(); x.transform(...view); E.draw(x, head, { slot: n => slots[n], colours: hairColours(look) }); x.restore(); if (at) { x.strokeStyle = '#1b6fd0'; x.lineWidth = 1.5; x.setLineDash([5, 4]); x.beginPath(); x.arc(...at, size, 0, 7); x.stroke(); } }); };
+  // moves all points: how(x, y) gives the new place on the screen
+  const bend = how => { for (const s of spots) { const back = inv(s.m); let l = null; const p0 = now(s.id); for (let i = 0; i < p0.length; i++) for (let j = 0; j < p0[i].subs.length; j++) for (let k = 0; k < p0[i].subs[j].length; k++) { const e = p0[i].subs[j][k]; for (let q = 0; q < e.length; q += 2) { const [x, y] = on(s.m, e[q], e[q + 1]), n = how(x, y); if (!n) continue; l = l || own(s.id); const [u, v] = on(back, ...n); l[i].subs[j][k][q] = u; l[i].subs[j][k][q + 1] = v; } } } };
+  const middle = () => { let a = 0, b = 0, n = 0; for (const s of spots) for (const p of now(s.id)) for (const u of p.subs) for (const e of u) { const [x, y] = on(s.m, e[e.length - 2], e[e.length - 1]); a += x; b += y; n++; } return [a / n, b / n]; };
+  const place = e => { const r = c.getBoundingClientRect(); return [(e.clientX - r.left) * W / r.width, (e.clientY - r.top) * H / r.height]; };
+  c.onpointerdown = e => { c.setPointerCapture(e.pointerId); keep(); grab = at = place(e); }; c.onpointerup = c.onpointercancel = () => { grab = null; }; c.onpointerleave = () => { at = null; draw(); };
+  c.onpointermove = e => { const to = at = place(e); if (grab) { const [gx, gy] = grab, dx = to[0] - gx, dy = to[1] - gy; if (dx || dy) bend((x, y) => { const d = ((x - gx) ** 2 + (y - gy) ** 2) / (size * size); if (d >= 1) return null; const w = (1 - d) ** 2; return [x + dx * w, y + dy * w]; }); grab = to; } draw(); };
+  const whole = f => () => { keep(); const [a, b] = middle(); bend((x, y) => f(x - a, y - b, a, b)); draw(); }, tool = (n, f) => el('button', { onclick: whole(f) }, n);
+  const swatches = el('div.row.colours'), name = el('input', { value: old ? old.name : '', maxLength: 40, placeholder: 'Name of the hairstyle', 'aria-label': 'Name' });
+  function colours() { // the fixed colours of the drawing; the hair colour itself is chosen by every player
+    const n = {}; for (const s of spots) if (!/^hair_color/.test(s.n)) for (const p of now(s.id)) if (p.fill && p.fill.t === 'solid') { const h = hex(p.fill.c); n[h] = (n[h] || 0) + 1; } const l = Object.entries(n).sort((a, b) => b[1] - a[1]).slice(0, 12);
+    swatches.replaceChildren(...(l.length ? l.map(([h]) => { let was = h, first_ = true; return el('input', { type: 'color', value: h, title: 'Change this colour', oninput: e => { if (first_) { keep(); first_ = false; } const next = four(e.target.value); for (const s of spots) if (!/^hair_color/.test(s.n) && now(s.id).some(p => p.fill && p.fill.t === 'solid' && hex(p.fill.c) === was)) for (const p of own(s.id)) if (p.fill && p.fill.t === 'solid' && hex(p.fill.c) === was) p.fill.c = [...next.slice(0, 3), p.fill.c[3]]; was = e.target.value; draw(); }, onchange: colours }); }) : [el('span.hint', {}, 'This hairstyle takes all its colours from the player.')]));
+  }
+  const save = () => attempt(async () => {
+    if (!Object.keys(shapes).length) throw new Error('Change something first.'); const small = structuredClone(shapes); for (const l of Object.values(small)) for (const p of l) p.subs = p.subs.map(s => s.map(e => e.map(v => Math.round(v * 100) / 100)));
+    const r = await post('hairstyle', { id: old ? String(old.id) : '', name: name.value, row: { base, shapes: small } }); await reload(); if (state.player && state.player.gender === gender) setPlayer(await post('give', { kind: 'hair', id: r.id })); toast(name.value + ' is ready. You find it in the Style Shop.'); close(); done();
+  });
+  open(old ? 'Change ' + old.name : 'New hairstyle', el('div.hairmaker', {}, c, el('div.edit', {}, el('p', {}, 'Pull at the hair with the mouse. The circle shows what moves with it.'), el('label.line', {}, 'Circle', el('input', { type: 'range', min: 6, max: 120, value: size, oninput: e => { size = +e.target.value; at = at || [W / 2, H / 2]; draw(); } })),
+    el('div.row', {}, tool('Bigger', (x, y, a, b) => [a + x * 1.06, b + y * 1.06]), tool('Smaller', (x, y, a, b) => [a + x / 1.06, b + y / 1.06]), tool('Wider', (x, y, a, b) => [a + x * 1.06, b + y]), tool('Narrower', (x, y, a, b) => [a + x / 1.06, b + y]), tool('Taller', (x, y, a, b) => [a + x, b + y * 1.06]), tool('Shorter', (x, y, a, b) => [a + x, b + y / 1.06])), el('div.row', {}, tool('←', (x, y, a, b) => [a + x - 4, b + y]), tool('→', (x, y, a, b) => [a + x + 4, b + y]), tool('↑', (x, y, a, b) => [a + x, b + y - 4]), tool('↓', (x, y, a, b) => [a + x, b + y + 4])),
+    el('h4', {}, 'Fixed colours'), swatches, el('h4', {}, 'Try hair colours'), el('div.row.colours', {}, ['hairColor', 'hairColor2'].map(k => el('input', { type: 'color', value: look[k] || (k === 'hairColor' ? '#2a2626' : '#4a4340'), oninput: e => { look[k] = e.target.value; draw(); } }))), el('div.row', {}, el('button', { onclick: () => { if (undo.length) { const s = undo.pop(); for (const k in shapes) delete shapes[k]; Object.assign(shapes, s); draw(); colours(); } } }, 'Undo'), el('button', { onclick: () => { keep(); for (const k in shapes) delete shapes[k]; draw(); colours(); } }, 'Start again')),
+    el('div.foot', {}, name, el('button.gold', { onclick: save }, 'Save'), old ? el('button', { onclick: async () => { if (await ask(`Delete ${old.name}?`, 'Delete')) attempt(async () => { await post('hairaway', { id: String(old.id) }); await reload(); close(); done(); }); } }, 'Delete') : '', el('button', { onclick: () => { close(); done(); } }, 'Cancel')))), { wide: true }); draw();
+  window.Maker = { shapes, get spots() { return spots; } };
+}

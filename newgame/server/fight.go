@@ -61,6 +61,7 @@ type fighter struct {
 	file  string
 	class string
 	last  string
+	row   *object
 }
 type Fight struct {
 	jutsu   map[*object]string
@@ -76,6 +77,9 @@ type Fight struct {
 	pending bool
 	gold    float64
 	xp      float64
+	used    map[string]int         // items
+	spots   map[*object][2]float64 // where a fighter stands at rest
+	at      map[*object][2]float64 // and now
 }
 
 // table is one of the old HashMaps: find(id), containsKey(id), toArray()
@@ -149,7 +153,7 @@ func safe(what string, do func()) (err error) {
 func (r *rules) fight(n Ninja, enemies []string, mode string, seed int64) (f *Fight, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	f = &Fight{r: r, v: newVM(seed, r.lib...), mode: mode, jutsu: map[*object]string{}}
+	f = &Fight{r: r, v: newVM(seed, r.lib...), mode: mode, jutsu: map[*object]string{}, used: map[string]int{}, spots: map[*object][2]float64{}, at: map[*object][2]float64{}}
 	if e := safe("start", func() { f.start(n, enemies) }); e != nil {
 		return f, e
 	}
@@ -184,17 +188,13 @@ func (f *Fight) start(n Ninja, enemies []string) {
 		_, m := f.table(t, own(t))
 		main.m[name] = m
 	}
-	for name, t := range map[string]string{"SKILL_DATA": "skill", "BLOODLINE_DATA": "bloodline", "BLOODLINE_SKILL_DATA": "bloodlineSkill", "SENJUTSU_DATA": "senjutsu", "SENJUTSU_SKILL_DATA": "senjutsuSkill", "MISSION_DATA": "mission", "BODY_SET_BOY": "bodyset", "BODY_SET_GIRL": "bodyset"} {
+	for name, t := range map[string]string{"SKILL_DATA": "skill", "BLOODLINE_DATA": "bloodline", "BLOODLINE_SKILL_DATA": "bloodlineSkill", "SENJUTSU_DATA": "senjutsu", "SENJUTSU_SKILL_DATA": "senjutsuSkill", "MISSION_DATA": "mission", "BODY_SET_BOY": "bodyset", "BODY_SET_GIRL": "bodysetGirl"} {
 		main.m[name], _ = f.table(t, own(t))
 	}
 	for name, t := range map[string]string{"BLOODLINE_SKILL_DATA_ARR": "bloodlineSkill", "SENJUTSU_SKILL_DATA_ARR": "senjutsuSkill"} {
 		main.m[name] = v.callMethod(func() *object { _, m := f.table(t, nil); return m }(), "toArray")
 	}
-	lang := &object{ghost: "langLib", loose: true, m: map[string]any{}}
-	for _, k := range []string{"get", "btnTxt", "titleTxt", "petDataTxt", "enemyDataTxt", "NPCDataTxt", "effectDataTxt", "getGearsetText", "getExtraEffectText"} {
-		lang.put(k, &function{name: k, native: func(_ any, a []any) any { return copyOf(f.r.word(k, a...)) }})
-	}
-	main.m["langLib"] = lang
+	main.m["langLib"] = f.r.langLib()
 	main.m["proc"] = v.create("MainProcess")
 	v.callMethod(main.m["proc"], "initConstant")
 
@@ -256,7 +256,7 @@ func (f *Fight) start(n Ninja, enemies []string) {
 		}
 		row.put("PvEID", float64(100+i))
 		e := v.create("Enemy", row)
-		f.who = append(f.who, &fighter{id: 100 + i, o: e, kind: "enemy", file: toStr(row.get("swfName")), class: toStr(row.get("clsName"))})
+		f.who = append(f.who, &fighter{id: 100 + i, o: e, kind: "enemy", row: row, file: toStr(row.get("swfName")), class: toStr(row.get("clsName"))})
 		v.callMethod(f.battle, "addEnemy", e)
 	}
 	v.callMethod(f.me, "restoreOriginalStatus")
@@ -289,11 +289,12 @@ func (f *Fight) addJutsu(main *object, id string) {
 // scene is the battle screen of the old game: only what is asked about where the fighters stand
 func (f *Fight) scene() *object {
 	top := &object{ghost: "battleMc", loose: true, m: map[string]any{}}
-	for name, x := range map[string]float64{"playerMc_1": 700, "partyMc_1": 800, "partyMc_2": 860, "playerPetMc_1": 620, "enemyMc_1": 250, "enemyMc_2": 150, "enemyMc_3": 90, "enemyPetMc_1": 330} {
+	top.put("stage", &object{ghost: "stage", loose: true, m: map[string]any{}})
+	for name, at := range map[string][2]float64{"playerMc_1": {190, 352.6}, "partyMc_1": {63.2, 274.45}, "partyMc_2": {63.2, 431.45}, "playerPetMc": {85.2, 339.4}, "partyPetMc1": {17.3, 259.1}, "partyPetMc2": {22.2, 416.95}, "enemyMc_1": {803.35, 360}, "enemyMc_2": {912.35, 273}, "enemyMc_3": {912.15, 427.05}, "enemyPetMc_1": {882.4, 341.75}, "enemyPetMc_2": {932.15, 257.9}, "enemyPetMc_3": {933.15, 409.9}} {
 		p := &object{ghost: name, loose: true, m: map[string]any{}}
 		c := &object{ghost: "charMc", loose: true, m: map[string]any{}}
-		c.put("x", x)
-		c.put("y", 300.0)
+		c.put("x", at[0])
+		c.put("y", at[1])
 		c.put("parent", p)
 		p.put("name", name)
 		p.put("charMc", c)
@@ -310,6 +311,32 @@ func (f *Fight) idOf(x any) int {
 		}
 	}
 	return 0
+}
+
+// moved writes down who went to the enemy, and who came back
+func (f *Fight) moved() {
+	for _, w := range f.who {
+		c, ok := w.o.m["charMc"].(*object)
+		if !ok || c == nil {
+			continue
+		}
+		now := [2]float64{c.num("x"), c.num("y")}
+		if _, ok := f.spots[c]; !ok {
+			f.spots[c], f.at[c] = now, now
+		}
+		if f.at[c] != now {
+			f.at[c] = now
+			k := "go"
+			if now == f.spots[c] {
+				k = "home"
+			}
+			s := Step{What: "move", Who: w.id, To: f.other(w.id), Kind: k}
+			if a, ok := w.o.m["battleAction"].(*object); ok && a != nil {
+				s.Pos = toStr(orEmpty(a.get("posType")))
+			}
+			f.step(s)
+		}
+	}
 }
 func (f *Fight) step(s Step) { s.At = f.v.now; f.steps = append(f.steps, s) }
 func (f *Fight) other(who int) int {
@@ -478,12 +505,14 @@ func (f *Fight) host() {
 		return &object{ghost: toStr(arg(a, 0)), loose: true, m: map[string]any{}}
 	})
 	put("Main.showInfo", info)
+	put("Battle.battleRun", func(*object, []any) any { f.over = "fled"; f.step(Step{What: "fled"}); return undef })
+	put("Main.battleRun", func(*object, []any) any { f.over = "fled"; f.step(Step{What: "fled"}); return undef })
 	put("Main.onError", func(_ *object, a []any) any {
 		panic(fmt.Errorf("the rules report an error: %s", toStr(arg(a, 0))))
 	})
 	none("Main.updateMenu", "Main.hideMenu", "Main.disableMenu", "Main.enableMenu", "Main.invisibleMapSideBtn", "Main.showMapCoin", "Main.hidePopupSpecialHpBar", "Main.showPopupSpecialHpBar", "Main.updateLvStatusBar", "Main.showAmfLoading", "Main.hideAmfLoading")
 	put("Main.dispatchGameEvent", func(*object, []any) any { return false })
-	for _, k := range []string{"tracking", "achievement", "amfClient", "account", "dataParser"} {
+	for _, k := range []string{"mapMenu", "tracking", "achievement", "amfClient", "account", "dataParser"} {
 		o := &object{ghost: k, loose: true, m: map[string]any{}}
 		put("Main."+k, func(*object, []any) any { return o })
 	}
@@ -570,6 +599,7 @@ func (f *Fight) run() {
 		}
 		n := len(f.steps)
 		v.tick()
+		f.moved()
 		if len(f.steps) == n && len(v.timers) == 0 {
 			if quiet++; quiet > 24*25 {
 				panic(errors.New("nothing happens any more"))
@@ -596,8 +626,17 @@ func (f *Fight) finish() {
 		f.over = "won"
 		for _, w := range f.who {
 			if w.kind == "enemy" {
-				f.gold += toNum(f.v.get(w.o, "rewardGold"))
-				f.xp += toNum(f.v.get(w.o, "rewardXP"))
+				pay := func(own, get string) float64 { // what the administrator wrote, or what the enemy itself says
+					if x := w.row.get(own); x != any(undef) && x != nil {
+						return toNum(x)
+					}
+					if n := toNum(f.v.get(w.o, get)); n == n {
+						return n
+					}
+					return 0
+				}
+				f.gold += pay("ownGold", "rewardGold")
+				f.xp += pay("ownXP", "rewardXP")
 			}
 		}
 	}
@@ -645,6 +684,17 @@ func (f *Fight) act(what, id string, target int) ([]Step, error) {
 				panic(errors.New("you did not equip this jutsu"))
 			}
 			v.callMethod(f.battle, "onSkill", newObj("currentTarget", newObj("name", fmt.Sprintf("skill_%d", n))))
+		case "item":
+			if n := toNum(f.items().get(id)); n != n || n < 1 {
+				panic(errors.New("you do not have this"))
+			}
+			v.callMethod(f.battle, "useItem", id)
+			if !f.turn {
+				f.used[id]++
+				f.items().put(id, toNum(f.items().get(id))-1)
+			}
+		case "run":
+			v.callMethod(f.battle, "checkRun")
 		default:
 			panic(errors.New("unknown action " + what))
 		}
@@ -655,11 +705,29 @@ func (f *Fight) act(what, id string, target int) ([]Step, error) {
 	return f.steps, err
 }
 
+func (f *Fight) items() *object {
+	if d, ok := f.me.m["dbChar"].(*object); ok {
+		if i, ok := d.get("character_inventory").(*object); ok {
+			if x, ok := i.get("item").(*object); ok {
+				return x
+			}
+		}
+	}
+	return newObj()
+}
+
+func (f *Fight) nameOf(w *fighter) string {
+	if x, ok := w.row.get("ownName").(string); ok { // written by the administrator
+		return x
+	}
+	return plain(f.v.callMethod(w.o, "getCharacterName"))
+}
+
 func (f *Fight) looks() []Look {
 	v, out := f.v, []Look{}
 	for _, w := range f.who {
 		n := func(k string) int { return int(toInt(v.get(w.o, k))) }
-		l := Look{ID: w.id, Kind: w.kind, File: w.file, Class: w.class, Name: toStr(v.callMethod(w.o, "getCharacterName")), Level: int(toInt(v.callMethod(w.o, "getLevel"))),
+		l := Look{ID: w.id, Kind: w.kind, File: w.file, Class: w.class, Name: f.nameOf(w), Level: int(toInt(v.callMethod(w.o, "getLevel"))),
 			HP: n("hp"), MaxHP: n("maxHP"), CP: n("cp"), MaxCP: n("maxCP"), SP: n("sp"), MaxSP: n("maxSP"), Dead: toBool(w.o.m["isDead"]), Cooldown: map[string]int{}}
 		if c, ok := w.o.m["battleSkillCooldown"].(*object); ok {
 			for _, k := range c.keys {

@@ -67,10 +67,26 @@ func loadRules(dir, old string) (*rules, error) {
 		}
 		r.tables[name] = x
 	}
+	if g, ok := v.callMethod(lib, "getBodySet", 1.0).(*object); ok && g != nil {
+		r.tables["bodysetGirl"] = g
+	} else {
+		return nil, errors.New("the clothes for girls are missing")
+	}
 	// Five bosses are listed as three bodies in one, but only one of the three exists: they count as one (the old game's page did the same)
 	for _, id := range []string{"enemy501", "enemy533", "enemy546", "enemy561", "enemy570"} {
 		if e, ok := r.tables["enemy"].get(id).(*object); ok {
 			e.put("limb", 1.0)
+		}
+	}
+	// The enemies of the missions and of the practice ground are in a second table. They get the name of their file as id: ene_09
+	if l, ok := v.get(v.callMethod(v.class("EnemyData", nil).self, "getInstance"), "arr").(*object); ok && l != nil {
+		for _, x := range l.arr {
+			if o, ok := x.(*object); ok && o != nil {
+				if id := strings.ToLower(toStr(o.get("clsName"))); fileName.MatchString(id) {
+					o.put("practice", true)
+					r.tables["enemy"].put(id, o)
+				}
+			}
 		}
 	}
 	w, err := open("words")
@@ -127,4 +143,34 @@ func copyOf(x any) any {
 		}
 	}
 	return c
+}
+
+func (r *rules) langLib() *object {
+	lang := &object{ghost: "langLib", loose: true, m: map[string]any{}}
+	for _, k := range []string{"get", "btnTxt", "titleTxt", "petDataTxt", "enemyDataTxt", "NPCDataTxt", "effectDataTxt", "getGearsetText", "getExtraEffectText"} {
+		lang.put(k, &function{name: k, native: func(_ any, a []any) any { return copyOf(r.word(k, a...)) }})
+	}
+	return lang
+}
+
+// effectNames gives the short names of the old game for what an effect does: "Bleeding", "Stun"
+func (r *rules) effectNames(types []string) map[string]string {
+	out := map[string]string{}
+	_ = safe("names", func() {
+		v := newVM(1, r.lib...)
+		f := &Fight{r: r, v: v, jutsu: map[*object]string{}}
+		f.host()
+		main := v.class("Main", nil).self
+		v.set(v.class("Central", nil).self, "main", main)
+		main.m["langLib"] = r.langLib()
+		c := v.class("EffectLangData", nil).self
+		for _, t := range types {
+			_ = safe(t, func() {
+				if s := plain(v.callMethod(c, "getEffectNameByType", t)); s != "undefined" && s != "null" {
+					out[t] = s
+				}
+			})
+		}
+	})
+	return out
 }

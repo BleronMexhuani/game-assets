@@ -24,25 +24,48 @@ export const hush = () => { for (const a of running) a.pause(); running.clear();
 
 // --- one running animation: what lies on which depth, and which frame it is on ---
 export class Clip {
-  constructor(file, id) { this.file = file; this.id = id; this.char = file.chars[id]; this.frames = this.char.f || [[[1, id, {}]]]; this.quiet = false; this.whole(); this.go(0); }
-  whole() { this.from = 0; this.to = this.frames.length; this.loop = true; this.done = false; }
-  // plays from a label up to the next one; with `ends` only labels of that form count as the next one
-  play(label, loop = true, ends = null) { const l = this.char.l || {}, at = l[label]; if (at === undefined) return false; this.from = at; this.to = Math.min(this.frames.length, ...Object.keys(l).filter(k => l[k] > at && (!ends || ends.test(k))).map(k => l[k])); this.loop = loop; this.done = false; this.go(at); return true; }
-  get length() { return this.to - this.from; }
-  go(n) { this.frame = -1; this.list = new Map(); const q = this.quiet; this.quiet = true; while (this.frame < n) this.next(); this.quiet = q; }
-  next() { this.frame++; for (const p of this.frames[this.frame] || []) this.put(p); }
+  constructor(file, id, parent = null) { this.file = file; this.id = id; this.char = file.chars[id]; this.frames = this.char.f || [[[1, id, {}]]]; this.parent = parent; this.quiet = parent ? parent.quiet : false; this.playing = true; this.list = new Map(); this.frame = -1; this.go(0); }
+  get root() { let c = this; while (c.parent) c = c.parent; return c; }
+  at(where) { return typeof where === 'number' ? Math.min(this.frames.length - 1, Math.max(0, where - 1)) : (this.char.l || {})[where]; } // frames are counted from 1, as in the scripts
+  // jumps to a label or a frame and plays on from there; the little scripts of the animation decide where it stops
+  play(where) { const n = this.at(where); if (n === undefined) return false; this.playing = true; this.go(n); return true; }
+  stop(where) { const n = this.at(where); if (n === undefined) return false; this.playing = false; this.go(n); return true; }
+  go(n) {
+    const old = this.list; this.list = new Map(); this.sorted = null; this.frame = -1; this.jump = true; while (this.frame < n) { this.frame++; for (const p of this.frames[this.frame] || []) this.put(p); } this.jump = false;
+    for (const [d, o] of this.list) if (o.char.f) { const b = old.get(d); if (b && b.clip && b.id === o.id) { o.clip = b.clip; if (b.free) { o.free = true; o.m = b.m; } } else o.clip = new Clip(this.file, o.id, this); } this.here();
+  }
+  here() { if (!this.quiet) { for (const p of this.frames[this.frame] || []) if (p[0] === 0 && this.jump === false) this.noise(p[1]); for (const [at, mp3] of this.char.a || []) if (at === this.frame) sound(mp3); } const s = this.char.s && this.char.s[this.frame]; if (s) this.run(s); }
+  noise(id) { if (this.file.chars[id]) sound(this.file.chars[id].mp3); }
+  find(name) { for (const o of this.list.values()) if (o.n === name) return o; return null; }
+  run(script) {
+    if ((this.deep = (this.deep || 0) + 1) > 8) { this.deep--; return; } let c = this; const frame = this.frame, top = this.root;
+    for (const [what, on, ...v] of script) {
+      if (what === 'MovieClip') { c = this.parent || this; continue; } if (what === '=') { const o = this.find(on); if (o && v[0] === 'mask' && v[1]) { const k = this.find(v[1].on); if (k) { o.under = v[1].on; k.h = 1; k.mask = true; } } continue; } let t = on === 'MovieClip()' ? c : this; if (on && on !== 'MovieClip()') { for (const n of on.split('.')) { const o = t && (n === 'parent' ? { clip: t.parent } : t.find(n)); t = o && o.clip; } if (!t) continue; }
+      if (what === 'stop') t.playing = false; else if (what === 'play') t.playing = true; else if (what === 'gotoAndPlay') t.play(v[0]); else if (what === 'gotoAndStop') { if (v[0] === null || typeof v[0] === 'object') continue; t.stop(v[0]); }
+      else if (what === 'playFlyingObject') { if (top.fly && v[0]) top.fly(this, v[0].on); } else if (what === 'playSpecialEffect') { if (top.closeUp) top.closeUp(this); }
+      if (t === this && this.frame !== frame) break;
+    }
+    this.deep--;
+  }
   step() {
-    for (const o of this.list.values()) if (o.clip) { o.clip.quiet = this.quiet; o.clip.step(); } for (const g of this.gear || []) g.step();
-    if (this.frames.length < 2 || this.done) return;
-    if (this.frame + 1 >= this.to) { if (!this.loop) { this.done = true; return; } if (this.from === 0) { const old = this.list; this.list = new Map(); this.frame = -1; this.old = old; this.next(); this.old = null; } else this.go(this.from); return; }
-    this.next(); if (!this.quiet) for (const [at, mp3] of this.char.a || []) if (at === this.frame) sound(mp3);
+    for (const o of this.list.values()) { if (o.clip) { o.clip.quiet = this.quiet; o.clip.step(); } if (o.way && o.way.length) { const [x, y] = o.way.shift(); o.m = [o.m[0], o.m[1], o.m[2], o.m[3], x, y]; } } for (const g of this.gear || []) g.step();
+    if (this.frames.length < 2 || !this.playing) return;
+    if (this.frame + 1 >= this.frames.length) { this.go(0); return; }
+    this.frame++; this.jump = false; for (const p of this.frames[this.frame]) if (p[0]) this.put(p); this.here();
   }
   put([depth, id, e, swap]) {
-    if (depth === 0) { if (!this.quiet && this.file.chars[id]) sound(this.file.chars[id].mp3); return; }
-    if (e === undefined) { this.list.delete(depth); return; } let o = this.list.get(depth);
-    if (!id) { if (!o) return; } else { const before = this.old && this.old.get(depth); o = { m: ID, ...(swap && o ? o : {}), clip: null, id, char: this.file.chars[id] }; if (!o.char) return; if (o.char.f) o.clip = before && before.id === id && before.clip ? before.clip : new Clip(this.file, id); this.list.set(depth, o); this.sorted = null; }
-    if (e.m) o.m = e.m; if (e.c) o.c = e.c; if (e.n) o.n = e.n; if (e.k) o.k = e.k; if (e.r !== undefined) o.r = e.r; if (e.b !== undefined) o.b = e.b; if (e.x) o.x = e.x; if (e.h !== undefined) o.h = e.h;
+    if (depth === 0) return; if (e === undefined) { this.list.delete(depth); this.sorted = null; return; } let o = this.list.get(depth);
+    if (!id) { if (!o) return; } else { o = { m: ID, ...(swap && o ? o : {}), clip: null, free: false, way: null, id, char: this.file.chars[id] }; if (!o.char) return; if (o.char.f && !this.jump) o.clip = new Clip(this.file, id, this); this.list.set(depth, o); this.sorted = null; }
+    if (e.m && !o.free) o.m = e.m; if (e.c) o.c = e.c; if (e.n) o.n = e.n; if (e.k) o.k = e.k; if (e.r !== undefined) o.r = e.r; if (e.b !== undefined) o.b = e.b; if (e.x) o.x = e.x; if (e.h !== undefined) o.h = e.h;
   }
+  // where a clip inside this one lies: the matrix from its own space to the space around this clip
+  whole(inner) { let m = ID, c = inner; while (c && c !== this) { const p = c.parent; if (!p) return m; for (const o of p.list.values()) if (o.clip === c) { m = mul(o.m, m); break; } c = p; } return m; }
+}
+// writes a field of words into its box
+function words(x, c, text, alpha) {
+  if (!text) return; const [l, r, u, d] = c.b, gap = c.size * 1.17 + (c.gap || 0), al = c.al || 0; x.globalAlpha = alpha; x.font = (c.bold === 0 ? '' : 'bold ') + c.size + 'px ' + (/arial|helvet|_sans/i.test(c.font || '') ? 'Arial, sans-serif' : '"Trebuchet MS", Arial, sans-serif'); x.textBaseline = 'alphabetic'; x.textAlign = ['left', 'right', 'center'][al] || 'left'; const wide = r - l - 4; let rows = String(text).split('\n');
+  if (c.wrap) rows = rows.flatMap(row => { const o = []; let s = ''; for (const w of row.split(' ')) { const t = s ? s + ' ' + w : w; if (s && x.measureText(t).width > wide) { o.push(s); s = w; } else s = t; } return o.concat(s); });
+  const px = al === 1 ? r - 2 : al === 2 ? (l + r) / 2 : l + 2; rows.forEach((s, i) => { const y = u + 2 + c.size * .93 + i * gap; if (c.edge) { x.lineWidth = c.edge === true ? 3 : c.edge; x.lineJoin = 'round'; x.strokeStyle = c.edgeColour || '#000'; x.strokeText(s, px, y); } x.fillStyle = c.c; x.fillText(s, px, y); });
 }
 
 // --- colours ---
@@ -88,12 +111,13 @@ export function draw(x, clip, dress = {}, cx = null, alpha = 1, name = '') {
   for (const depth of all) {
     const o = clip.list.get(depth); if (!o) { clip.sorted = null; continue; } if (open && depth > until) { x.restore(); open = false; }
     if (o.k) { if (open) x.restore(); x.save(); x.clip(outline({ list: new Map([[1, o]]) }, ID, new Path2D())); until = o.k; open = true; continue; }
-    if (o.h || o.n === 'hitAreaMc') continue; let c = cxMul(cx, o.c), a = alpha; if (o.c) { const f = c ? Math.max(0, Math.min(1, c[3] + c[7] / 255)) : 1; if (plain(c)) { a = f; c = null; } else a = f; if (a <= .004) continue; }
-    const nm = o.n || name, fx = options.glow && o.x && o.x.length ? o.x.filter(f => !f.inner && f.t !== 'm') : null, mode = BLEND[o.b]; let to = x; if ((fx && fx.length) || mode) { to = layer(x.canvas); to.setTransform(x.getTransform()); }
+    if (o.h || o.n === 'hitAreaMc' || (clip.hidden && clip.hidden.has(o.n))) continue; let c = cxMul(cx, o.c), a = alpha; if (o.c) { const f = c ? Math.max(0, Math.min(1, c[3] + c[7] / 255)) : 1; if (plain(c)) { a = f; c = null; } else a = f; if (a <= .004) continue; }
+    const nm = o.n || name, fx = options.glow && o.x && o.x.length ? o.x.filter(f => !f.inner && f.t !== 'm') : null, mode = BLEND[o.b]; let to = x; if ((fx && fx.length) || mode || o.under || o.filter) { to = layer(x.canvas); to.setTransform(x.getTransform()); }
     to.save(); to.transform(...o.m); const slot = o.n && dress.slot ? dress.slot(o.n, o) : undefined;
-    if (slot === undefined) { if (o.clip) draw(to, o.clip, dress, c, a, nm); else drawChar(to, clip.file, o, dress, c, a, nm); } else if (slot) for (const g of [].concat(slot)) { if (g.inside) { draw(to, o.clip, { ...dress, bare: true }, c, a, nm); continue; } const h = o.clip && [...o.clip.list.values()].find(v => v.n === 'holderMc'); to.save(); if (h) to.transform(...h.m); draw(to, g.clip, { colours: dress.gear || dress.colours }, c, a, ''); to.restore(); }
+    if (slot === undefined) { if (o.char.text !== undefined) words(to, { ...o.char, ...(clip.styles && clip.styles[o.n]) }, clip.words && clip.words[o.n] !== undefined ? clip.words[o.n] : o.char.text, a); else if (o.clip) { draw(to, o.clip, dress, c, a, nm); if (o.clip.inside) o.clip.inside(to); } else drawChar(to, clip.file, o, dress, c, a, nm); } else if (slot) for (const g of [].concat(slot)) { if (g.inside) { draw(to, o.clip, { ...dress, bare: true }, c, a, nm); continue; } const h = o.clip && [...o.clip.list.values()].find(v => v.n === 'holderMc'); to.save(); if (h) to.transform(...h.m); draw(to, g.clip, { colours: dress.gear || dress.colours }, c, a, ''); to.restore(); }
     to.restore();
-    if (to !== x) { const t = x.getTransform(), k = Math.hypot(t.a, t.b); x.save(); x.setTransform(1, 0, 0, 1, 0, 0); x.globalAlpha = 1; if (mode) x.globalCompositeOperation = mode; if (fx && fx.length) x.filter = fx.slice(0, 2).map(f => f.t === 'b' ? `blur(${(f.x * k / 3).toFixed(1)}px)` : `drop-shadow(${((f.dx || 0) * k).toFixed(1)}px ${((f.dy || 0) * k).toFixed(1)}px ${(f.x * k / 3).toFixed(1)}px ${f.c})`).join(' '); x.drawImage(to.canvas, 0, 0); x.restore(); spare.push(to.canvas); }
+    if (o.under) { const k = clip.find(o.under); if (k) { const m = layer(x.canvas); m.setTransform(x.getTransform()); m.save(); m.transform(...k.m); if (k.clip) draw(m, k.clip); else drawChar(m, clip.file, k, {}, null, 1, ''); m.restore(); to.save(); to.setTransform(1, 0, 0, 1, 0, 0); to.globalAlpha = 1; to.globalCompositeOperation = 'destination-in'; to.drawImage(m.canvas, 0, 0); to.restore(); spare.push(m.canvas); } }
+    if (to !== x) { const t = x.getTransform(), k = Math.hypot(t.a, t.b); x.save(); x.setTransform(1, 0, 0, 1, 0, 0); x.globalAlpha = 1; if (mode) x.globalCompositeOperation = mode; if (o.filter) x.filter = o.filter; else if (fx && fx.length) x.filter = fx.slice(0, 2).map(f => f.t === 'b' ? `blur(${(f.x * k / 3).toFixed(1)}px)` : `drop-shadow(${((f.dx || 0) * k).toFixed(1)}px ${((f.dy || 0) * k).toFixed(1)}px ${(f.x * k / 3).toFixed(1)}px ${f.c})`).join(' '); x.drawImage(to.canvas, 0, 0); x.restore(); spare.push(to.canvas); }
   }
   if (open) x.restore();
 }

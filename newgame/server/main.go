@@ -17,10 +17,19 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
+
+// Session is a fight of a player, and what it is for
+type Session struct {
+	fight   *Fight
+	enemies []string
+	scene   string
+	event   string
+}
 
 type Game struct {
 	root    string // the folder newgame
@@ -28,7 +37,8 @@ type Game struct {
 	content *Content
 	players *Players
 	mu      sync.Mutex
-	battles map[string]*Battle // by player
+	rules   *rules
+	battles map[string]*Session // by player
 	making  map[string]*sync.Mutex
 	makeMu  sync.Mutex
 	slots   chan struct{}
@@ -38,7 +48,7 @@ func home() string { // the folder newgame, wherever the program is started
 	exe, _ := os.Executable()
 	wd, _ := os.Getwd()
 	for _, d := range []string{filepath.Dir(exe), wd, filepath.Dir(wd), filepath.Join(wd, "newgame")} {
-		if _, e := os.Stat(filepath.Join(d, "content", "base", "jutsu.json")); e == nil {
+		if _, e := os.Stat(filepath.Join(d, "content", "rules", "library.gz")); e == nil {
 			return d
 		}
 	}
@@ -96,7 +106,11 @@ func show(url string) {
 
 func NewGame(root, content, save string) (*Game, error) {
 	repo := filepath.Dir(root)
-	c, err := LoadContent(content, filepath.Join(repo, "mods"))
+	r, err := loadRules(filepath.Join(root, "content", "rules"), filepath.Join(repo, "KodaAsset", "web", "cdn", "swf", "latest", "swf"))
+	if err != nil {
+		return nil, err
+	}
+	c, err := LoadContent(content, repo, r)
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +122,7 @@ func NewGame(root, content, save string) (*Game, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Game{root: root, repo: repo, content: c, players: p, battles: map[string]*Battle{}, making: map[string]*sync.Mutex{}, slots: make(chan struct{}, 2)}, nil
+	return &Game{root: root, repo: repo, content: c, players: p, rules: r, battles: map[string]*Session{}, making: map[string]*sync.Mutex{}, slots: make(chan struct{}, 2)}, nil
 }
 
 func reply(w http.ResponseWriter, v any, err error) {
@@ -129,6 +143,7 @@ type ask struct {
 	Settings                                           *Settings
 	Data                                               *Player
 	Colours                                            []string
+	Points                                             *Points
 }
 
 func (g *Game) handler() http.Handler {
@@ -175,7 +190,7 @@ func (g *Game) handler() http.Handler {
 			return
 		}
 		var a ask
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&a); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<20)).Decode(&a); err != nil {
 			reply(w, nil, errors.New("the request cannot be read: "+err.Error()))
 			return
 		}
@@ -212,6 +227,10 @@ func (g *Game) do(what string, a *ask) (any, error) {
 			return nil, errors.New("no settings")
 		}
 		return Row{"ok": true}, c.SetSettings(*a.Settings)
+	case "hairstyle":
+		return g.saveHair(a)
+	case "hairaway":
+		return Row{"ok": true}, g.dropHair(a.ID)
 	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -238,7 +257,7 @@ var colour = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 var sceneForm = regexp.MustCompile(`^[\w-]{1,40}$`)
 
 func (g *Game) play(what string, a *ask, p *Player, c *Content) (any, error) {
-	busy := g.battles[p.ID] != nil && !g.battles[p.ID].Over
+	busy := g.battles[p.ID] != nil && g.battles[p.ID].fight.over == ""
 	switch what {
 	case "buy":
 		return p, g.players.Buy(c, p, a.Kind, a.ID)
@@ -247,6 +266,17 @@ func (g *Game) play(what string, a *ask, p *Player, c *Content) (any, error) {
 			return nil, errors.New("not during a fight")
 		}
 		return p, g.players.Wear(c, p, a.Kind, a.ID)
+	case "points":
+		if busy {
+			return nil, errors.New("not during a fight")
+		}
+		if a.Points == nil {
+			return nil, errors.New("no points")
+		}
+		return p, g.players.Spend(p, *a.Points)
+	case "leave": // the page was closed or the player gives up
+		delete(g.battles, p.ID)
+		return Row{"ok": true}, nil
 	case "colours":
 		if len(a.Colours) != 3 {
 			return nil, errors.New("three colours are needed")
@@ -272,7 +302,7 @@ func (g *Game) play(what string, a *ask, p *Player, c *Content) (any, error) {
 			if n >= len(e.Fights) {
 				return nil, errors.New("you have already finished this event")
 			}
-			a.Enemies = []string{e.Fights[n]}
+			a.Enemies = strings.Split(e.Fights[n], "+")
 			if e.Scene != "" {
 				a.Scene = e.Scene
 			}
@@ -280,29 +310,43 @@ func (g *Game) play(what string, a *ask, p *Player, c *Content) (any, error) {
 		if !sceneForm.MatchString(a.Scene) {
 			return nil, errors.New("unknown place")
 		}
-		b, err := NewBattle(c, p, a.Enemies, a.Scene, a.Event, time.Now().UnixNano())
-		if err != nil {
-			return nil, err
+		if len(a.Enemies) < 1 || len(a.Enemies) > 3 {
+			return nil, errors.New("choose one to three enemies")
 		}
-		g.battles[p.ID] = b
-		return b, nil
+		for _, id := range a.Enemies {
+			if _, ok := c.row("enemies", id); !ok {
+				return nil, errors.New("there is no such enemy")
+			}
+		}
+		f, err := g.rules.fight(p.ninja(c), a.Enemies, c.mode(), time.Now().UnixNano())
+		if err != nil {
+			log.Println("fight", a.Enemies, err)
+			return nil, fmt.Errorf("this fight cannot start: %w", err)
+		}
+		g.battles[p.ID] = &Session{fight: f, enemies: a.Enemies, scene: a.Scene, event: a.Event}
+		return Row{"scene": a.Scene, "steps": f.steps, "who": f.looks()}, nil
 	case "act":
 		b := g.battles[p.ID]
 		if b == nil {
 			return nil, errors.New("there is no fight")
 		}
-		l, err := b.Act(a.Action, a.ID, a.Target)
+		steps, err := b.fight.act(a.Action, a.ID, a.Target)
 		if err != nil {
+			if !b.fight.turn { // the fight itself broke: it cannot go on, and nothing is lost
+				delete(g.battles, p.ID)
+				log.Println("fight", b.enemies, a.Action, a.ID, err)
+				return nil, fmt.Errorf("this fight cannot go on: %w", err)
+			}
 			return nil, err
 		}
-		out := Row{"log": l, "battle": b}
-		if b.Over {
+		out := Row{"steps": steps, "who": b.fight.looks(), "used": b.fight.used}
+		if b.fight.over != "" {
 			delete(g.battles, p.ID)
 			r, err := g.players.Finish(c, p, b)
 			if err != nil {
 				return nil, err
 			}
-			out["reward"], out["player"] = r, p
+			out["over"], out["reward"], out["player"] = b.fight.over, r, p
 		}
 		return out, nil
 	case "player": // the administrator changes a player
@@ -310,34 +354,37 @@ func (g *Game) play(what string, a *ask, p *Player, c *Content) (any, error) {
 			return nil, errors.New("no data")
 		}
 		n, err := goodName(a.Data.Name)
-		if err = first(err, between(float64(a.Data.Level), 1, float64(c.settings.MaxLevel), "level"), between(float64(a.Data.Gold), 0, 1e12, "gold"), between(float64(a.Data.Token), 0, 1e12, "tokens"), between(float64(a.Data.XP), 0, 1e12, "xp")); err != nil {
+		if err = first(err, between(float64(a.Data.Level), 1, float64(c.settings.MaxLevel), "level"), between(float64(a.Data.Gold), 0, 1e12, "gold"), between(float64(a.Data.Token), 0, 1e12, "tokens"), between(float64(a.Data.Rank), 1, 9, "rank")); err != nil {
 			return nil, err
 		}
-		p.Name, p.Level, p.Gold, p.Token, p.XP = n, a.Data.Level, a.Data.Gold, a.Data.Token, a.Data.XP
+		if a.Data.Level != p.Level {
+			p.XP = xpFor(a.Data.Level)
+		}
+		p.Name, p.Level, p.Gold, p.Token, p.Rank = n, a.Data.Level, a.Data.Gold, a.Data.Token, a.Data.Rank
+		if p.Points.sum() > p.Level {
+			p.Points = Points{}
+		}
 		return p, g.players.save()
 	case "give": // the administrator gives something, or everything of a kind
 		ids := []string{a.ID}
+		if !slices.Contains(goods, a.Kind) {
+			return nil, errors.New("there is no such thing")
+		}
 		if a.ID == "*" {
-			ids = sortedKeys(c.Gear[a.Kind])
-			if a.Kind == "jutsu" {
-				ids = sortedKeys(c.Jutsu)
-			}
+			ids = sortedKeys(c.Rows[a.Kind])
 		}
 		for _, id := range ids {
-			x, gear := c.Gear[a.Kind][id]
-			_, jutsu := c.Jutsu[id]
-			if !gear && !(a.Kind == "jutsu" && jutsu) {
+			r, ok := c.row(a.Kind, id)
+			if !ok {
 				return nil, errors.New("there is no such thing")
 			}
-			if (a.Kind == "clothes" || a.Kind == "hair") && !x.fits(p.Gender) {
+			if (a.Kind == "clothes" || a.Kind == "hair") && !r.fits(p.Gender) {
 				if a.ID != "*" {
 					return nil, errors.New("this does not fit the character")
 				}
 				continue
 			}
-			if !slices.Contains(p.Owned[a.Kind], id) {
-				p.Owned[a.Kind] = append(p.Owned[a.Kind], id)
-			}
+			p.give(c, a.Kind+"/"+id)
 		}
 		return p, g.players.save()
 	case "forget": // delete a character; players.json.bak still has it until the next save
@@ -348,7 +395,113 @@ func (g *Game) play(what string, a *ask, p *Player, c *Content) (any, error) {
 	return nil, errors.New("unknown request")
 }
 
-// hairstyles made in the studio
+// drawing is one line or filled form of a hairstyle, as the studio writes it
+type drawing struct {
+	Subs [][][]float64 `json:"subs"`
+	Fill *struct {
+		T      string    `json:"t"`
+		C      []float64 `json:"c,omitempty"`
+		M      []float64 `json:"m,omitempty"`
+		Stops  [][]any   `json:"stops,omitempty"`
+		Focal  float64   `json:"focal,omitempty"`
+		ID     int       `json:"id,omitempty"`
+		Repeat bool      `json:"repeat,omitempty"`
+	} `json:"fill,omitempty"`
+	Line *struct {
+		W    float64   `json:"w"`
+		C    []float64 `json:"c"`
+		Cap  string    `json:"cap"`
+		Join string    `json:"join"`
+	} `json:"line,omitempty"`
+}
+
+var hairBase = regexp.MustCompile(`^\d+_[01]$`)
+
+// saveHair writes a hairstyle into mods/hair, where the old game finds it too
+func (g *Game) saveHair(a *ask) (any, error) {
+	name, err := goodName(a.Name)
+	base := Row2(a.Row).str("base")
+	if err != nil || strings.ContainsAny(name, "<>") {
+		return nil, errors.New("give the hairstyle a name of 2 to 20 letters")
+	}
+	if !hairBase.MatchString(base) || !exists(filepath.Join(g.rules.old, "items", "hair_"+base+".swf")) {
+		return nil, errors.New("unknown hairstyle to start from")
+	}
+	b, _ := json.Marshal(a.Row["shapes"])
+	var shapes map[string][]drawing
+	if err := json.Unmarshal(b, &shapes); err != nil || len(shapes) == 0 {
+		return nil, errors.New("nothing was changed yet")
+	}
+	for _, l := range shapes {
+		for _, d := range l {
+			if (d.Fill == nil) == (d.Line == nil) {
+				return nil, errors.New("a part has no colour")
+			}
+			for _, s := range d.Subs {
+				for _, p := range s {
+					if len(p) != 2 && len(p) != 4 {
+						return nil, errors.New("a line cannot be read")
+					}
+					for _, v := range p {
+						if v < -3000 || v > 3000 {
+							return nil, errors.New("a point lies too far away")
+						}
+					}
+				}
+			}
+		}
+	}
+	dir := filepath.Join(g.repo, "mods", "hair")
+	id, top := 0, 2000
+	l, _ := os.ReadDir(dir)
+	for _, f := range l {
+		n, _ := strconv.Atoi(strings.SplitN(f.Name(), "_", 2)[0])
+		top = max(top, n)
+		if a.ID != "" && strconv.Itoa(n) == a.ID {
+			id = n
+		}
+	}
+	if id == 0 {
+		id = top + 1
+	}
+	gender := int(base[len(base)-1] - '0')
+	key := fmt.Sprintf("%d_%d", id, gender)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	err = writeJSON(filepath.Join(dir, key+".json"), Row{"id": id, "name": name, "base": base, "gender": gender, "token": 0, "shapes": shapes})
+	_ = os.Remove(filepath.Join(dir, key+".json.bak"))
+	if err == nil {
+		g.content.Refresh()
+	}
+	return Row{"id": key}, err
+}
+
+// dropHair puts a hairstyle aside (mods/removed); players who wear it get the first one
+func (g *Game) dropHair(id string) error {
+	l, _ := filepath.Glob(filepath.Join(g.repo, "mods", "hair", id+"_[01].json"))
+	if _, err := strconv.Atoi(id); err != nil || len(l) != 1 {
+		return errors.New("there is no such hairstyle")
+	}
+	away := filepath.Join(g.repo, "mods", "removed")
+	if err := os.MkdirAll(away, 0o755); err != nil {
+		return err
+	}
+	if err := os.Rename(l[0], filepath.Join(away, fmt.Sprintf("hair-%d-%s", time.Now().UnixMilli(), filepath.Base(l[0])))); err != nil {
+		return err
+	}
+	key := strings.TrimSuffix(filepath.Base(l[0]), ".json")
+	for _, p := range g.players.All {
+		p.Owned["hair"] = slices.DeleteFunc(p.Owned["hair"], func(h string) bool { return h == key })
+		if p.Hair == key {
+			p.Hair = "01_" + strconv.Itoa(p.Gender)
+		}
+	}
+	g.content.Refresh()
+	return g.players.save()
+}
+
+// hairstyles made in the studio or in the game
 func (g *Game) ownHair() (Row, error) {
 	o := Row{}
 	l, _ := filepath.Glob(filepath.Join(g.repo, "mods", "hair", "*.json"))

@@ -47,7 +47,7 @@ export function icon(kind, row) {
   return picture(async c => {
     if (kind === 'hair') { const f = await E.hairFile(row.id, state.content); if (!f) throw 0; const id = E.symbol(f, 'icon') ?? E.symbol(f, 'hair'); return fit(c, new E.Clip(f, id), { colours: hairColours(state.player || {}) }); }
     if (kind === 'enemies') { const f = await E.load('enemies/' + row.asset), id = E.symbol(f, 'StaticFullBody') ?? E.symbol(f, row.clip); return fit(c, new E.Clip(f, id)); }
-    const f = await E.load((kind === 'jutsu' ? 'skills/' : 'items/') + (kind === 'clothes' ? E.setFile(row, (state.player || {}).gender) : row.asset)), id = E.symbol(f, 'icon'); if (id === undefined) throw 0; fit(c, new E.Clip(f, id), { colours: { look: lookOf(row) } }, 0);
+    const f = await E.load((kind === 'jutsu' ? 'skills/' : 'items/') + (kind === 'clothes' ? E.setFile(row, (state.player || {}).gender) : kind === 'items' ? row.id.replace(/^item/, 'item_') : row.asset)), id = E.symbol(f, 'icon'); if (id === undefined) throw 0; fit(c, new E.Clip(f, id), { colours: { look: lookOf(row) } }, 0);
   });
 }
 export const hairColours = p => { const a = E.flat(p.hairColor || '#2a2626'), b = E.flat(p.hairColor2 || '#4a4340'); return { skin_color: E.flat(p.skin || '#ffd0a6'), hair_color_1: a, hair_color_2: b, hair_color_3: a, hair_color_4: b }; };
@@ -58,9 +58,12 @@ export async function doll(canvas, p, wear = {}) {
   const paint = t => { if (canvas.turn !== turn || !canvas.isConnected) return; requestAnimationFrame(paint); if (t - last < 40) return; last = t; clip.step(); n.step(); x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, canvas.width, canvas.height); const z = k * h / 250; x.setTransform(z, 0, 0, z, canvas.width / 2 + 6 * z, canvas.height - 18 * z); E.draw(x, clip, { slot: n.slot, colours: n.colours }); }; requestAnimationFrame(paint);
 }
 
-// --- what an effect says to the player ---
-export const DEEDS = { stun: ['Stunned', 'cannot move'], sleep: ['Asleep', 'cannot move'], chaos: ['Chaos', 'may hit itself'], seal: ['Sealed', 'no jutsu'], bleed: ['Bleeding', 'takes more damage'], burn: ['Burning', 'loses HP every turn'], poison: ['Poisoned', 'loses HP every turn'], noheal: ['Internal injury', 'cannot be healed'], weaken: ['Weakened', 'does less damage'], blind: ['Blinded', 'misses more often'], open: ['Slowed', 'dodges less'], regen: ['Regeneration', 'gets HP every turn'], power: ['Power', 'more damage'], guard: ['Guard', 'less damage taken'], dodge: ['Dodge', 'dodges more often'], crit: ['Critical', 'more critical hits'], aim: ['Accuracy', 'hits more often'], reflect: ['Reflect', 'throws damage back'], maxhp: ['More HP', 'higher HP'], steal: ['Drain HP', 'takes HP for itself'], heal: ['Heal', 'gets HP back'], cp: ['Chakra', 'gets chakra back'], burncp: ['Burn chakra', 'loses chakra'], dispel: ['Dispel', 'loses its good effects'], purify: ['Purify', 'loses its bad effects'], hurt: ['Extra damage', 'loses HP'], quick: ['Quicker', 'jutsu are ready sooner'], slow: ['Slower', 'jutsu are ready later'] };
-export const effectText = list => (list || []).flatMap(e => ((state.content.effects[e.type] || {}).do || []).map(([d, who]) => (DEEDS[d] || [d])[0] + (who === 'self' ? ' (you)' : '') + (e.amount && !['stun', 'sleep', 'seal', 'dispel', 'purify'].includes(d) ? ' ' + e.amount : '') + (e.turns ? ', ' + e.turns + (e.turns === 1 ? ' turn' : ' turns') : '')));
+// --- words and numbers of the old game ---
+export const markName = t => state.content.effects[t] || t.trim().replace(/_/g, ' ').replace(/^./, c => c.toUpperCase());
+export const effectText = list => (list || []).filter(e => e.type).map(e => markName(e.type) + (e.amount ? ' ' + e.amount : '') + (e.duration > 0 ? ', ' + e.duration + (e.duration === 1 ? ' turn' : ' turns') : '') + (e.chance > 0 && e.chance < 100 ? ', ' + e.chance + '% chance' : ''));
+export const RANKS = ['Student', 'Genin', 'Chunin', 'Talented Chunin', 'Jounin', 'Talented Jounin', 'Special Jounin', 'Talented Special Jounin', 'Ninja Tutor', 'Senior Ninja Tutor'];
+export function xpFor(level) { let n = 0; for (let v = 1; v < level; v++) n += Math.round(v * 130 * 50 ** (v / 50)); return n; } // all XP a level needs
+export const giftName = g => { const [k, id] = g.split('/'), r = (state.content[k] || {})[id]; return r ? r.name : g; };
 
 // everything an addition may use
 export const Game = window.Game = { state, on, get, post, reload, toast, ask, open, close, el, engine: E, setPlayer, buttons: [], addButton(name, click) { this.buttons.push({ name, click }); tell('buttons'); }, addAction(name, f) { on('battle-buttons', bar => bar.append(el('button', { onclick: f }, name))); } };
