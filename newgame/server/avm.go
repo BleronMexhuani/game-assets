@@ -68,6 +68,7 @@ type vm struct {
 	timers  []*timer
 	onLabel func(o *object, label string)
 	onChild func(parent *object, child any)
+	child   func() string // the name of the thing on a map that was walked into
 }
 
 func newVM(seed int64, lib ...*swfFile) *vm {

@@ -29,6 +29,7 @@ type Session struct {
 	enemies []string
 	scene   string
 	event   string
+	quest   *Quest
 }
 
 type Game struct {
@@ -39,6 +40,7 @@ type Game struct {
 	mu      sync.Mutex
 	rules   *rules
 	battles map[string]*Session // by player
+	quests  map[string]*Quest   // the mission a player is on
 	making  map[string]*sync.Mutex
 	makeMu  sync.Mutex
 	slots   chan struct{}
@@ -122,7 +124,7 @@ func NewGame(root, content, save string) (*Game, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Game{root: root, repo: repo, content: c, players: p, rules: r, battles: map[string]*Session{}, making: map[string]*sync.Mutex{}, slots: make(chan struct{}, 2)}, nil
+	return &Game{root: root, repo: repo, content: c, players: p, rules: r, battles: map[string]*Session{}, quests: map[string]*Quest{}, making: map[string]*sync.Mutex{}, slots: make(chan struct{}, 2)}, nil
 }
 
 func reply(w http.ResponseWriter, v any, err error) {
@@ -144,6 +146,7 @@ type ask struct {
 	Data                                               *Player
 	Colours                                            []string
 	Points                                             *Points
+	X, Y                                               float64
 }
 
 func (g *Game) handler() http.Handler {
@@ -253,6 +256,47 @@ func (g *Game) do(what string, a *ask) (any, error) {
 	return out, err
 }
 
+// quest tells the page what comes next in a mission
+func (g *Game) quest(c *Content, p *Player, q *Quest) (any, error) {
+	out := Row{"mission": q.id, "file": q.file, "info": q.info}
+	switch {
+	case q.battle: // before the end of the mission: a fight is always shown
+		f := q.f
+		b := g.battles[p.ID]
+		if b == nil || b.quest != q {
+			b = &Session{fight: f, enemies: q.enemies, quest: q}
+			g.battles[p.ID] = b
+			out["begins"] = true
+		}
+		out["fight"] = Row{"scene": q.bg, "steps": f.steps, "who": f.looks(), "used": f.used}
+		if q.stage != nil {
+			out["stage"] = q.stage
+		}
+		if f.over != "" { // it ended without a turn of the player
+			delete(g.battles, p.ID)
+			r, err := g.players.Finish(c, p, b)
+			if err != nil {
+				return nil, err
+			}
+			out["over"], out["reward"], out["player"] = f.over, r, p
+		}
+	case q.stage != nil && q.over == "":
+		out["stage"] = q.stage
+	default:
+		delete(g.quests, p.ID)
+		delete(g.battles, p.ID)
+		out["end"], out["why"] = q.over, q.why
+		if q.over == "done" {
+			r, err := g.players.Complete(c, p, q)
+			if err != nil {
+				return nil, err
+			}
+			out["reward"], out["player"] = r, p
+		}
+	}
+	return out, nil
+}
+
 var colour = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 var sceneForm = regexp.MustCompile(`^[\w-]{1,40}$`)
 
@@ -276,7 +320,39 @@ func (g *Game) play(what string, a *ask, p *Player, c *Content) (any, error) {
 		return p, g.players.Spend(p, *a.Points)
 	case "leave": // the page was closed or the player gives up
 		delete(g.battles, p.ID)
+		delete(g.quests, p.ID)
 		return Row{"ok": true}, nil
+	case "mission":
+		m, ok := c.missions[a.ID]
+		if !ok {
+			return nil, errors.New("there is no such mission")
+		}
+		if err := p.may(c, Row2(m)); err != nil {
+			return nil, err
+		}
+		delete(g.battles, p.ID)
+		q, err := g.rules.mission(p.ninja(c), Row2(m), c.mode(), time.Now().UnixNano())
+		if err != nil {
+			log.Println("mission", a.ID, err)
+			return nil, fmt.Errorf("this mission cannot start: %w", err)
+		}
+		g.quests[p.ID] = q
+		return g.quest(c, p, q)
+	case "go": // how the stage of a mission has ended
+		q := g.quests[p.ID]
+		if q == nil {
+			return nil, errors.New("there is no mission")
+		}
+		if err := q.go_(a.Action, a.ID, a.Target, a.X, a.Y); err != nil {
+			if q.stage != nil {
+				return nil, err
+			}
+			delete(g.quests, p.ID)
+			delete(g.battles, p.ID)
+			log.Println("mission", q.id, a.Action, err)
+			return nil, fmt.Errorf("this mission cannot go on: %w", err)
+		}
+		return g.quest(c, p, q)
 	case "colours":
 		if len(a.Colours) != 3 {
 			return nil, errors.New("three colours are needed")
@@ -289,6 +365,7 @@ func (g *Game) play(what string, a *ask, p *Player, c *Content) (any, error) {
 		p.HairColor, p.HairColor2, p.Skin = a.Colours[0], a.Colours[1], a.Colours[2]
 		return p, g.players.save()
 	case "fight":
+		delete(g.quests, p.ID)
 		if a.Scene == "" {
 			a.Scene = "arena"
 		}
@@ -334,12 +411,16 @@ func (g *Game) play(what string, a *ask, p *Player, c *Content) (any, error) {
 		if err != nil {
 			if !b.fight.turn { // the fight itself broke: it cannot go on, and nothing is lost
 				delete(g.battles, p.ID)
+				delete(g.quests, p.ID)
 				log.Println("fight", b.enemies, a.Action, a.ID, err)
 				return nil, fmt.Errorf("this fight cannot go on: %w", err)
 			}
 			return nil, err
 		}
 		out := Row{"steps": steps, "who": b.fight.looks(), "used": b.fight.used}
+		if b.quest != nil && b.fight.over == "" && b.quest.stage != nil { // somebody speaks in the middle of the fight
+			out["stage"] = b.quest.stage
+		}
 		if b.fight.over != "" {
 			delete(g.battles, p.ID)
 			r, err := g.players.Finish(c, p, b)
@@ -543,10 +624,16 @@ func (g *Game) asset(w http.ResponseWriter, r *http.Request) {
 }
 func (g *Game) convert(folder, name, file string) error {
 	g.makeMu.Lock()
-	k := g.making[folder+"/"+name]
+	// the places, and the pictures of the potions and scrolls, lie in the big library: they are all made at once
+	library := folder == "scenes" || folder == "items" && !exists(filepath.Join(g.rules.old, folder, name+".swf"))
+	key := folder + "/" + name
+	if library {
+		key = "library"
+	}
+	k := g.making[key]
 	if k == nil {
 		k = &sync.Mutex{}
-		g.making[folder+"/"+name] = k
+		g.making[key] = k
 	}
 	g.makeMu.Unlock()
 	k.Lock() // the same picture is made once, even if it is asked for twice
@@ -557,11 +644,11 @@ func (g *Game) convert(folder, name, file string) error {
 	g.slots <- struct{}{}
 	defer func() { <-g.slots }()
 	node := "node"
-	if own := filepath.Join(g.repo, "node", "node.exe"); exists(own) {
+	if own := filepath.Join(g.repo, "node", "node.exe"); runtime.GOOS == "windows" && exists(own) {
 		node = own
 	}
 	args := []string{filepath.Join(g.root, "convert", "convert.js"), "one", folder + "/" + name}
-	if folder == "scenes" {
+	if library {
 		args = args[:1]
 		args = append(args, "scenes")
 	}

@@ -15,7 +15,7 @@ const fs = require('fs'), path = require('path'), zlib = require('zlib');
 const { parse, morphAt } = require('../../studio/web/swf.js'), { unpack } = require('../../studio/mods.js'), readTable = require('../../studio/table.js');
 const FROM = path.join(__dirname, '../../KodaAsset/web/cdn/swf/latest/swf'), TO = path.join(__dirname, '..', 'assets'), VERSION = 2;
 const scripts = require('./scripts.js'), texts = require('./text.js');
-const FOLDERS = ['scenes', 'actions', 'skills', 'enemies', 'pets', 'items', 'npc', 'maps', 'icons'];
+const FOLDERS = ['scenes', 'actions', 'skills', 'enemies', 'pets', 'items', 'npc', 'maps', 'icons', 'mission'];
 
 const r = (v, n) => +v.toFixed(n), mat = m => [r(m[0], 4), r(m[1], 4), r(m[2], 4), r(m[3], 4), r(m[4], 2), r(m[5], 2)], hex = c => '#' + [c[0], c[1], c[2]].concat(c[3] < 1 ? [c[3] * 255] : []).map(v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('');
 const fine = m => m.map(v => +v.toPrecision(6));
@@ -74,6 +74,7 @@ const SCENES = { arena: 'arena_bg', battle: 'BattleBG', clan: 'MC_Clan_Battle_BG
 function scenes() {
   { const main = unpack(fs.readFileSync(path.join(FROM, '..', 'koda.swf'))), out = path.join(TO, 'scenes'), L = 'ninjasaga.linkage.'; fs.mkdirSync(out, { recursive: true }); // the battle screen itself: buttons, bars, numbers, the talking box
     for (const [n, list] of Object.entries({ screen: [L + 'BattleDoc'], talk: [L + 'DialogueDoc'] })) fs.writeFileSync(path.join(out, n + '.json.gz'), zlib.gzipSync(JSON.stringify(convert(main, list)), { level: 9 })); }
+  fs.writeFileSync(path.join(TO, 'scenes', 'run.json.gz'), zlib.gzipSync(JSON.stringify(convert(unpack(fs.readFileSync(path.join(FROM, 'library', 'engage.swf'))), undefined, true)), { level: 9 })); // the way through the forest
   const swf = unpack(fs.readFileSync(path.join(FROM, 'library', 'library.swf'))), out = path.join(TO, 'scenes'); fs.mkdirSync(out, { recursive: true });
   for (const [n, s] of Object.entries(SCENES)) fs.writeFileSync(path.join(out, n + '.json.gz'), zlib.gzipSync(JSON.stringify(convert(swf, [s])), { level: 9 }));
   const m = parse(swf); for (const [n, s] of Object.entries(MUSIC)) { const c = m.chars[m.symbols[s]]; if (c && c.mp3) fs.writeFileSync(path.join(out, n + '.mp3'), c.data); else console.log('no music', n); }
@@ -83,7 +84,7 @@ function scenes() {
 function itemIcons() {
   const dir = path.join(FROM, 'library/item_icons'), out = path.join(TO, 'items'); fs.mkdirSync(out, { recursive: true }); let n = 0;
   for (const f of fs.readdirSync(dir).filter(x => x.endsWith('.swf')).map(x => path.join(dir, x)).concat(path.join(FROM, 'library/library.swf'))) {
-    const swf = unpack(fs.readFileSync(f)), names = Object.keys(parse(swf).symbols).filter(k => /^item_\d+$/.test(k)); if (!names.length) continue; const all = convert(swf, names);
+    const swf = unpack(fs.readFileSync(f)), names = Object.keys(parse(swf).symbols).filter(k => /^(item_\d+|SmokeBomb|\w+Scroll|\w+(Percent|Pill)Lv\d)$/.test(k)); if (!names.length) continue; const all = convert(swf, names);
     for (const k of names) { const to = path.join(out, k + '.json.gz'), chars = {}, add = id => { const c = all.chars[id]; if (!c || chars[id]) return; chars[id] = c; for (const p of [...(c.d || []), ...((c.from || {}).d || [])]) if (p[0] && p[0].i !== undefined) add(p[0].i); for (const fr of c.f || []) for (const p of fr) if (p[1]) add(p[1]); }; add(all.symbols[k]); if (!all.chars[all.symbols[k]] || (f.endsWith('library.swf') && fs.existsSync(to))) continue; fs.writeFileSync(to, zlib.gzipSync(JSON.stringify({ v: VERSION, fps: all.fps, symbols: { icon: all.symbols[k] }, chars }), { level: 9 })); n++; } }
   console.log(n + ' item pictures');
 }

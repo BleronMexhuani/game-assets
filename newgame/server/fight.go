@@ -80,6 +80,10 @@ type Fight struct {
 	used    map[string]int         // items
 	spots   map[*object][2]float64 // where a fighter stands at rest
 	at      map[*object][2]float64 // and now
+	quest   *Quest                 // the mission this fight belongs to
+	central *object
+	main    *object
+	clips   []*clip // what runs outside of a fight: the player and the jutsu
 }
 
 // table is one of the old HashMaps: find(id), containsKey(id), toArray()
@@ -154,7 +158,18 @@ func (r *rules) fight(n Ninja, enemies []string, mode string, seed int64) (f *Fi
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	f = &Fight{r: r, v: newVM(seed, r.lib...), mode: mode, jutsu: map[*object]string{}, used: map[string]int{}, spots: map[*object][2]float64{}, at: map[*object][2]float64{}}
-	if e := safe("start", func() { f.start(n, enemies) }); e != nil {
+	if e := safe("start", func() {
+		f.setup(n)
+		rows := []*object{}
+		for _, id := range enemies {
+			row, _ := f.v.callMethod(f.main.m["ENEMY_DATA"], "find", id).(*object)
+			if row == nil {
+				panic(errors.New("there is no enemy " + id))
+			}
+			rows = append(rows, row)
+		}
+		f.begin(rows)
+	}); e != nil {
 		return f, e
 	}
 	return f, nil
@@ -162,11 +177,13 @@ func (r *rules) fight(n Ninja, enemies []string, mode string, seed int64) (f *Fi
 
 const myID = 1
 
-func (f *Fight) start(n Ninja, enemies []string) {
+// setup makes the player and the tables. After it one fight, or all fights of a mission, can begin.
+func (f *Fight) setup(n Ninja) {
 	v := f.v
 	f.host()
 	central := v.class("Central", nil).self
 	main := v.class("Main", nil).self
+	f.central, f.main = central, main
 	v.set(central, "main", main)
 	f.battle = v.class("Battle", nil).self
 	v.set(central, "battle", f.battle)
@@ -244,22 +261,50 @@ func (f *Fight) start(n Ninja, enemies []string) {
 		f.addJutsu(main, j)
 	}
 
-	v.callMethod(f.battle, "initBattle", f.scene())
+	f.clips = append([]*clip{}, v.clips...)
+}
+
+// begin starts a fight against these enemies and plays it until the player has to choose
+func (f *Fight) begin(enemies []*object) {
+	v := f.v
+	f.over, f.turn, f.gold, f.xp, f.steps, f.used = "", false, 0, 0, nil, map[string]int{}
+	f.who, v.timers, v.now = f.who[:1], nil, 0
+	f.who[0].last, f.who[0].o.m["isDead"] = "", false
+	v.clips = append([]*clip{}, f.clips...)
+	scene := f.scene()
+	v.callMethod(f.battle, "initBattle", scene)
 	v.set(f.battle, "type", "local")
-	v.set(central, "client", v.class("Client", nil).self)
+	v.set(f.central, "client", v.class("Client", nil).self)
 	client := v.callMethod(v.class("Client", nil).self, "getInstance")
 	v.callMethod(client, "joinRoom")
-	for i, id := range enemies {
-		row, _ := v.callMethod(main.m["ENEMY_DATA"], "find", id).(*object)
-		if row == nil {
-			panic(errors.New("there is no enemy " + id))
+	if l, ok := f.main.m["_partyMembers"].(*object); ok && l != nil { // those who fight on your side in a mission
+		for i, x := range l.arr {
+			o, ok := x.(*object)
+			if !ok || o == nil || i > 1 {
+				continue
+			}
+			row, _ := o.m["_npcObj"].(*object)
+			w := &fighter{id: 10 + i, o: o, kind: "friend", row: row, file: toStr(row.get("swfName")), class: toStr(row.get("clsName"))}
+			o.m["dbChar"].(*object).put("character_id", float64(w.id))
+			if b, ok := o.m["actionBase"].(*object); ok && b.mc != nil {
+				v.clips = append(v.clips, b.mc)
+			}
+			f.who = append(f.who, w)
+			v.callMethod(o, "restoreOriginalStatus")
+			o.m["isDead"] = false
+			v.callMethod(o, "setCharMc", scene.get(fmt.Sprintf("partyMc_%d", i+1)).(*object).get("charMc"))
+			v.callMethod(f.battle, "addParty", o)
 		}
+	}
+	for i, row := range enemies {
 		row.put("PvEID", float64(100+i))
 		e := v.create("Enemy", row)
 		f.who = append(f.who, &fighter{id: 100 + i, o: e, kind: "enemy", row: row, file: toStr(row.get("swfName")), class: toStr(row.get("clsName"))})
 		v.callMethod(f.battle, "addEnemy", e)
 	}
-	v.callMethod(f.me, "restoreOriginalStatus")
+	if f.quest == nil {
+		v.callMethod(f.me, "restoreOriginalStatus")
+	}
 	v.callMethod(f.battle, "startBattle")
 	f.run()
 }
@@ -290,6 +335,17 @@ func (f *Fight) addJutsu(main *object, id string) {
 func (f *Fight) scene() *object {
 	top := &object{ghost: "battleMc", loose: true, m: map[string]any{}}
 	top.put("stage", &object{ghost: "stage", loose: true, m: map[string]any{}})
+	if f.quest != nil && f.quest.id == "msn135" { // the place changes its element, and the enemies with it
+		bg, fn := &object{ghost: "bg", loose: true, m: map[string]any{"currentLabel": "bg_1"}}, func(name string, g func(a []any) any) *function {
+			return &function{name: name, native: func(_ any, a []any) any { return g(a) }}
+		}
+		bg.put("gotoAndPlay", fn("gotoAndPlay", func(a []any) any {
+			bg.m["currentLabel"] = toStr(arg(a, 0))
+			f.step(Step{What: "place", Kind: toStr(arg(a, 0))})
+			return undef
+		}))
+		top.put("bgHolder", &object{ghost: "bgHolder", loose: true, m: map[string]any{"getChildByName": fn("getChildByName", func([]any) any { return bg })}})
+	}
 	for name, at := range map[string][2]float64{"playerMc_1": {190, 352.6}, "partyMc_1": {63.2, 274.45}, "partyMc_2": {63.2, 431.45}, "playerPetMc": {85.2, 339.4}, "partyPetMc1": {17.3, 259.1}, "partyPetMc2": {22.2, 416.95}, "enemyMc_1": {803.35, 360}, "enemyMc_2": {912.35, 273}, "enemyMc_3": {912.15, 427.05}, "enemyPetMc_1": {882.4, 341.75}, "enemyPetMc_2": {932.15, 257.9}, "enemyPetMc_3": {933.15, 409.9}} {
 		p := &object{ghost: name, loose: true, m: map[string]any{}}
 		c := &object{ghost: "charMc", loose: true, m: map[string]any{}}
@@ -489,9 +545,19 @@ func (f *Fight) host() {
 		v.after(max(1, seconds(s.Amount)), func() { v.callMethod(f.battle, "tweenATBFinish") })
 		return undef
 	})
-	put("Battle.onPlayerCommand", func(*object, []any) any { f.turn = true; f.step(Step{What: "turn", Who: myID}); return undef })
+	put("Battle.onPlayerCommand", func(*object, []any) any {
+		if f.quest != nil && f.quest.event("BattleShowActionBar") && (f.over != "" || f.quest.stage != nil) {
+			return undef // the mission speaks first
+		}
+		f.turn = true
+		f.step(Step{What: "turn", Who: myID})
+		return undef
+	})
 	put("Battle.onBattle", func(*object, []any) any { f.turn = false; return undef })
 	put("Battle.callBattleFinishHAV", func(_ *object, a []any) any {
+		if f.quest != nil && f.over == "" {
+			f.quest.told = f.quest.event("BattleFinish")
+		}
 		f.finish()
 		return undef
 	})
@@ -508,7 +574,7 @@ func (f *Fight) host() {
 	put("Battle.battleRun", func(*object, []any) any { f.over = "fled"; f.step(Step{What: "fled"}); return undef })
 	put("Main.battleRun", func(*object, []any) any { f.over = "fled"; f.step(Step{What: "fled"}); return undef })
 	put("Main.onError", func(_ *object, a []any) any {
-		panic(fmt.Errorf("the rules report an error: %s", toStr(arg(a, 0))))
+		panic(fmt.Errorf("the rules report an error: %s (in %s)", toStr(arg(a, 0)), strings.Join(v.stack[max(0, len(v.stack)-5):], " > ")))
 	})
 	none("Main.updateMenu", "Main.hideMenu", "Main.disableMenu", "Main.enableMenu", "Main.invisibleMapSideBtn", "Main.showMapCoin", "Main.hidePopupSpecialHpBar", "Main.showPopupSpecialHpBar", "Main.updateLvStatusBar", "Main.showAmfLoading", "Main.hideAmfLoading")
 	put("Main.dispatchGameEvent", func(*object, []any) any { return false })
@@ -527,11 +593,19 @@ func (f *Fight) host() {
 			v.callMethod(o, "updateData", "character_hp", 0.0)
 			return 0.0
 		}
-		c := v.class("CharacterBase", nil)
-		t := c.all["updateHP"]
-		return v.call(&function{name: "updateHP", meth: c.def.abc.methods[t.id], scope: []any{c.self}, home: c}, o, a)
+		return f.original("CharacterBase", "updateHP", o, a)
 	})
 	v.onLabel = f.label
+}
+
+// original runs a method of the old game that is replaced here
+func (f *Fight) original(class, name string, this *object, a []any) any {
+	c := f.v.class(class, nil)
+	t, ok := c.all[name]
+	if !ok {
+		t, _ = c.staticTrait(name, 1)
+	}
+	return f.v.call(&function{name: name, meth: c.def.abc.methods[t.id], scope: []any{c.self}, home: c}, this, a)
 }
 func orZero(x any) any {
 	if x == any(undef) || x == nil {
@@ -594,14 +668,21 @@ func (f *Fight) run() {
 	v := f.v
 	quiet := 0
 	for i := 0; i < 24*180; i++ {
-		if f.turn || f.over != "" {
+		if f.turn || f.over != "" || f.quest != nil && f.quest.stage != nil {
 			return
 		}
 		n := len(f.steps)
 		v.tick()
 		f.moved()
 		if len(f.steps) == n && len(v.timers) == 0 {
-			if quiet++; quiet > 24*25 {
+			if quiet++; quiet%72 == 0 { // somebody has forgotten to say that he is ready: the old game had a watchdog for this
+				if toBool(v.callMethod(f.battle, "isAllActionFinish")) {
+					v.callMethod(f.battle, "actionFinish_CB")
+				} else {
+					f.original("Battle", "stallWatchdog", f.battle, nil)
+				}
+			}
+			if quiet > 24*25 {
 				panic(errors.New("nothing happens any more"))
 			}
 		} else {
@@ -618,8 +699,13 @@ func (f *Fight) finish() {
 	f.over = "lost"
 	alive := false
 	for _, w := range f.who {
-		if w.kind == "enemy" && !toBool(w.o.m["isDead"]) {
+		if w.kind == "enemy" && !toBool(w.o.m["isDead"]) && toNum(f.v.get(w.o, "hp")) > 0 {
 			alive = true
+		}
+	}
+	if alive && f.quest != nil && !toBool(f.me.m["isDead"]) { // some missions are won earlier: the Orochi needs only half
+		if l, ok := f.battle.m["enemyArr"].(*object); ok && l != nil {
+			alive = !toBool(f.v.callMethod(f.battle, "isBattleWin"))
 		}
 	}
 	if !alive {

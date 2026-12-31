@@ -69,6 +69,7 @@ type Content struct {
 	Rows     map[string]map[string]Row
 	Events   map[string]Event
 	words    map[string]string // what an effect does
+	missions map[string]Row
 }
 
 func readJSON(file string, v any) error {
@@ -107,6 +108,7 @@ func LoadContent(dir, repo string, r *rules) (*Content, error) {
 	if err = readJSON(filepath.Join(dir, "base", "hair.json"), &hair); err != nil {
 		return nil, fmt.Errorf("hair: %w", err)
 	}
+	c.missions = r.missions()
 	c.base["hair"], c.base["events"] = hair, map[string]Row{}
 	if err := readJSON(filepath.Join(dir, "changes.json"), &c.changes); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("changes.json: %w", err)
@@ -224,6 +226,7 @@ func (c *Content) build() (err error) {
 	s := c.settings
 	s.Mode = c.mode()
 	all["settings"], all["version"], all["effects"], all["chosenMode"] = s, c.version, c.words, c.settings.Mode
+	all["missions"] = c.missions
 	c.packed, err = json.Marshal(all)
 	return err
 }

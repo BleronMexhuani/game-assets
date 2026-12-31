@@ -55,6 +55,7 @@ type Player struct {
 	Wins       map[string]int      `json:"wins"`
 	Events     map[string]int      `json:"events"` // how many fights of an event are won
 	Lost       int                 `json:"lost"`
+	Days       map[string]string   `json:"days"` // when a daily mission was done
 }
 
 type Players struct {
@@ -95,6 +96,9 @@ func (p *Player) fill() {
 	}
 	if p.Missions == nil {
 		p.Missions = map[string]int{}
+	}
+	if p.Days == nil {
+		p.Days = map[string]string{}
 	}
 	if p.Equip.Jutsu == nil {
 		p.Equip.Jutsu = []string{}
@@ -425,6 +429,7 @@ type Reward struct {
 	Levels int      `json:"levels"`
 	Gifts  []string `json:"gifts"`
 	Event  bool     `json:"eventDone"`
+	Rank   string   `json:"rank,omitempty"` // an exam was passed
 }
 
 // Finish writes the end of a fight into the player: XP and gold of the enemies, used items, and the gift of an event.

@@ -3,6 +3,7 @@ import * as E from './engine.js';
 import { $, el, nice, state, get, post, reload, setPlayer, on, tell, toast, attempt, close, open, ask, setScale, getScale, icon, doll, effectText, Game, RANKS, xpFor, giftName } from './core.js';
 import { battle } from './battle.js';
 import { admin } from './admin.js';
+import { mission, room } from './mission.js';
 
 const stage = $('#stage'); let scene = null;
 function size() { const k = Math.min(innerWidth / 960, innerHeight / 550); setScale(k); stage.style.transform = `translate(${(innerWidth - 960 * k) / 2}px, ${(innerHeight - 550 * k) / 2}px) scale(${k})`; clearTimeout(size.t); size.t = setTimeout(() => scene && scene(), 150); } addEventListener('resize', size); size();
@@ -28,7 +29,7 @@ const num = id => +String(id).replace(/^\D+/, '') || 0;
 
 // --- the village ---
 const HIDE = /^(woodMC|lockMc|newMc|saleMc|ComingMc|seasonMC|txt|doubleXP.*|HuntingPassportMc|highlightMc|missionBtn2|clickMask|.*Menu)$/i;
-const HOUSES = [['Mission Room', 40, 214, 175, 170, () => fights(false)], ['Hunting House', 235, 330, 160, 90, () => fights(true)], ['My Ninja', 235, 95, 110, 170, () => bag()], ['Academy', 345, 135, 145, 125, () => shop('jutsu')], ['Shop', 492, 150, 115, 110, () => shop('weapons')], ['Style Shop', 632, 170, 125, 130, () => shop('hair')], ['Arena', 420, 270, 230, 130, () => arena()], ['Events', 615, 45, 110, 115, () => events()]];
+const HOUSES = [['Mission Room', 40, 214, 175, 170, () => missions()], ['Hunting House', 235, 330, 160, 90, () => fights(true)], ['My Ninja', 235, 95, 110, 170, () => bag()], ['Academy', 345, 135, 145, 125, () => shop('jutsu')], ['Shop', 492, 150, 115, 110, () => shop('weapons')], ['Style Shop', 632, 170, 125, 130, () => shop('hair')], ['Arena', 420, 270, 230, 130, () => arena()], ['Events', 615, 45, 110, 115, () => events()]];
 function village() {
   const c = el('canvas.back'), sign = HOUSES.map(([n, x, y, w, h, go]) => el('button.house', { onclick: go, style: { left: x + 'px', top: y + 'px', width: w + 'px', height: h + 'px' } }, el('span', {}, n)));
   show(c, ...sign, bar()); tools(true); E.music('village');
@@ -45,7 +46,7 @@ function tools(inside) {
   $('#tools').replaceChildren(...(inside ? Game.buttons.map(b => el('button', { onclick: () => b.click() }, b.name)) : []), inside ? el('button', { onclick: start }, 'Characters') : '', el('button', { onclick: options }, 'Options'), el('button.gold', { onclick: () => admin(), title: 'F2' }, 'Admin'));
 }
 on('buttons', () => { if (state.player && $('.house')) tools(true); });
-addEventListener('keydown', e => { if (e.key === 'Escape') close(); if (e.key === 'F2') { e.preventDefault(); if ($('.fight')) toast('Finish the fight first.', true); else admin(); } });
+addEventListener('keydown', e => { if (e.key === 'Escape') close(); if (e.key === 'F2') { e.preventDefault(); if ($('.fight, .map, .talk')) toast('Finish the fight or the mission first.', true); else admin(); } });
 function options() {
   const keep = () => { localStorage.ninjaOptions = JSON.stringify(E.options); }, box = (k, t, f) => el('label.check', {}, el('input', { type: 'checkbox', checked: E.options[k], onchange: e => { E.options[k] = e.target.checked; keep(); if (f) f(); } }), t);
   open('Options', el('div.form', {}, box('sound', 'Sounds'), box('music', 'Music', () => E.options.music ? E.music(state.player ? 'village' : null) : E.music(null)), el('label', {}, 'Volume', el('input', { type: 'range', min: 0, max: 1, step: .05, value: E.options.volume, oninput: e => { E.options.volume = +e.target.value; keep(); } })), box('glow', 'Shadows and glow (off is faster)', () => scene && scene())));
@@ -100,10 +101,11 @@ const SCENES = { arena: 'Arena', battle: 'Dark forest', practice: 'Practice grou
 async function fight(body) { await attempt(async () => { const b = await post('fight', body); close(); scene = null; $('#tools').replaceChildren(); E.music('battle'); await battle(b, { show, setScene: f => { scene = f; } }); if (body.event) { village(); events(); } else village(); }); }
 const levels = e => e.minLevel >= e.maxLevel ? 'Level ' + e.maxLevel : 'From level ' + e.minLevel, byLevel = (a, b) => a.minLevel - b.minLevel || num(a.id) - num(b.id);
 const enemyCard = (e, go, extra = '') => el('button.card.enemy', { title: e.name, onclick: () => go(e) }, icon('enemies', e), el('b', {}, e.name), el('span', {}, levels(e) + (extra ? ' · ' + extra : '')));
-function fights(boss) {
+function fights(boss) { open(boss ? 'Hunting House' : 'Practice ground', foes(boss), { wide: true }); }
+function foes(boss) {
   const p = state.player, all = Object.values(state.content.enemies).filter(e => (e.type > 0) === boss).sort(byLevel), near = all.filter(e => e.minLevel <= p.level); let only = near.length > 0;
   const list = pages(() => only ? near : all, e => enemyCard(e, x => meet(x, boss ? 'battle' : 'practice'), p.wins[e.id] ? 'won ' + p.wins[e.id] + ' times' : ''), { per: 10, extra: [el('label.check', {}, el('input', { type: 'checkbox', checked: only, onchange: e => { only = e.target.checked; list.draw(); } }), 'Only what I can fight'), boss ? '' : el('button.gold', { onclick: practice }, 'Random practice')], cls: 'cards.five' });
-  open(boss ? 'Hunting House' : 'Practice ground', list, { wide: true });
+  return list;
 }
 // one to three enemies of your level, as in the old game
 function practice() { const l = Object.values(state.content.enemies).filter(e => e.random && e.minLevel <= state.player.level); if (!l.length) return toast('No enemy for your level.', true); fight({ enemies: Array.from({ length: 1 + Math.floor(Math.random() * 3) }, () => l[Math.floor(Math.random() * l.length)].id), scene: 'practice' }); }
@@ -119,8 +121,10 @@ function events() {
   open('Events', el('div.events', {}, list.length ? list.map(e => { const n = p.events[e.id] || 0, done = n >= e.fights.length, next = (e.fights[n] || '').split('+').map(id => state.content.enemies[id]).filter(Boolean); return el('article', {}, el('h3', {}, e.name), el('p', {}, e.text || ''), el('p.facts', {}, `${Math.min(n, e.fights.length)} of ${e.fights.length} fights won` + (done ? '' : next.length ? '. Next: ' + next.map(x => x.name).join(' and ') : '')), el('p.facts', {}, 'Reward: ' + [e.xp && nice(e.xp) + ' XP', e.gold && nice(e.gold) + ' gold', e.token && nice(e.token) + ' tokens', ...(e.gifts || []).map(giftName)].filter(Boolean).join(', ')), done ? el('span.tag', {}, 'Finished') : el('button.gold', { onclick: () => fight({ event: e.id }) }, 'Fight')); }) : el('p.empty', {}, 'No event is open now. The administrator can make one: Admin, Events.')), { wide: true });
 }
 
+// --- missions ---
+const missions = at => room(id => attempt(async () => { close(); scene = null; $('#tools').replaceChildren(); let won; try { won = await mission(id, { show, setScene: f => { scene = f; } }); } finally { village(); } missions(); return won; }), () => foes(false), at);
 // a jutsu on its own, before you buy it (or while you make it)
 async function watch(j, after = () => { village(); shop('jutsu'); }) { const inside = !!state.player; if (!inside) return toast('Choose a character first.', true); await attempt(async () => { close(); scene = null; $('#tools').replaceChildren(); await battle(null, { show, setScene: f => { scene = f; }, only: j }); }); village(); after(); }
-Object.assign(Game, { fight, watch, village, start, shop, bag });
+Object.assign(Game, { fight, watch, village, start, shop, bag, missions });
 
 (async () => { try { await reload(); for (const f of await get('mods')) await import('./mods/' + f).catch(e => { console.error(e); toast(`The addition ${f} has a mistake: ${e.message}`, true); }); tell('start'); await start(); } catch (e) { console.error(e); show(el('p.empty', {}, 'The game cannot start: ' + e.message)); } })();

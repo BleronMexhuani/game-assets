@@ -9,10 +9,13 @@ const ORDER = ['bgHolder', 'partyPetMc1', 'partyMc_1', 'playerPetMc', 'playerMc_
 let speed = 1; try { speed = +localStorage.ninjaSpeed || 1; } catch {}
 
 // b: what the server said about the new fight. With `only` a jutsu is shown on its own.
-export async function battle(b, { show, setScene, only = null, look = null }) {
+// place: { file, name } a background out of a mission. speak(stage, page): somebody talks in the middle of the fight.
+export async function battle(b, { show, setScene, only = null, look = null, place = null, speak = null }) {
   const c = el('canvas.back'), hud = el('div.hud'), info = el('div.info-line'), page = el('div.fight', {}, c, hud, info), p = state.player; show(page);
-  const [screen, bg, base] = await Promise.all([E.load('scenes/screen'), E.load('scenes/' + (b && PLACES[b.scene] ? b.scene : 'practice')), E.load('actions/action_base')]);
-  const doc = new E.Clip(screen, E.symbol(screen, L + 'BattleDoc')); doc.stop('battle'); const back = new E.Clip(bg, Object.values(bg.symbols)[0]), ninja = await E.ninja(p, state.content);
+  const own = place && place.name ? E.symbol(place.file, place.name) : undefined, scene = b && (place ? { '/engage_bg': 'engage', '/practice_bg': 'practice' }[place.name] || 'battle' : PLACES[b.scene] ? b.scene : '') || 'practice';
+  const [screen, bg, base] = await Promise.all([E.load('scenes/screen'), own !== undefined ? place.file : E.load('scenes/' + scene), E.load('actions/action_base')]);
+  const doc = new E.Clip(screen, E.symbol(screen, L + 'BattleDoc')); doc.stop('battle'); const back = new E.Clip(bg, own ?? Object.values(bg.symbols)[0]); if (own !== undefined) back.hidden = new Set(['walkAreaMc', 'blockAreaMc', 'linkAreaMc', 'exitMc', 'npcMc', 'goMc', 'goMc1', 'goMc2', 'toothMc', 'scrollTxt']);
+  const ninja = await E.ninja(p, state.content);
   let who = b ? b.who : [{ id: 1, kind: 'me', name: p.name, level: p.level, hp: 1, maxHp: 1 }, { id: 100, kind: 'enemy', file: 'ene_01', class: 'Ene_01', name: 'Target', level: 1, hp: 1, maxHp: 1 }];
   let actors = [], alive = true, over = null, target = 0, now = 0, queue = [], turn = false, numbers = [], close = null, bars = [], wake = null, busy = false; const jutsu = {};
 
@@ -22,7 +25,7 @@ export async function battle(b, { show, setScene, only = null, look = null }) {
   const count = {}; async function enter(f) {
     const n = (count[f.kind] = (count[f.kind] || 0) + 1) - 1, hold = HOLD[f.kind][n], box = part(hold).clip, spot = box.find('charMc'), a = { ...f, hold, box, spot, home: [spot.m[4], spot.m[5]], x: spot.m[4], y: spot.m[5], flip: f.kind !== 'enemy', atb: 0 };
     if (f.kind === 'me') { a.file = base; a.base = new E.Clip(base, E.symbol(base, 'ActionBase')); a.dress = { slot: ninja.slot, colours: ninja.colours }; a.body = new E.Clip(base, E.symbol(base, 'StaticFullBody')); }
-    else { const file = await E.load((f.kind === 'pet' ? 'pets/' : 'enemies/') + f.file); a.file = file; a.base = new E.Clip(file, E.symbol(file, f.class) ?? main(file)); const row = state.content.enemies[f.row] || {}; a.dress = { colours: { look: lookOf(row) } }; const s = E.symbol(file, 'StaticFullBody'); a.body = new E.Clip(file, s ?? a.base.id); }
+    else { const file = await E.load((f.kind === 'pet' ? 'pets/' : f.kind === 'friend' ? 'npc/' : 'enemies/') + f.file); a.file = file; a.base = new E.Clip(file, E.symbol(file, f.class) ?? main(file)); const row = state.content.enemies[f.row] || {}; a.dress = { colours: { look: lookOf(row) } }; const s = E.symbol(file, 'StaticFullBody'); a.body = new E.Clip(file, s ?? a.base.id); }
     a.now = a.base; a.base.play('standby'); hook(a, a.base); spot.free = true; spot.clip.inside = x => paint(x, a); const life = box.find('hpBar'); life.full = life.m; life.free = true; box.styles = { nameTxt: { c: '#ffffff', edge: 3 } }; box.hidden = new Set(['rankIcon', 'skill_2003_storage', 'disconnect_holder']); a.life = life; label(a); actors.push(a); return a;
   }
   const label = a => { a.box.words = { nameTxt: `Lv.${a.level} ${a.name}` }; a.life.m = [Math.max(0, Math.min(1, a.hp / a.maxHp)) * a.life.full[0] || 1e-4, ...a.life.full.slice(1)]; };
@@ -86,7 +89,7 @@ export async function battle(b, { show, setScene, only = null, look = null }) {
     else if (s.what === 'play') { a.pos = s.pos || a.pos; if (a.now === a.base) a.to = s.to; if (s.kind.startsWith('attack')) { front = a.hold; arrange(); } a.base.play(s.kind); if (s.kind === 'dead') { a.dead = true; a.now = a.base; point(); } if (s.kind !== 'standby') a.slide = null; }
     else if (s.what === 'jutsu') { a.pos = s.pos; a.to = s.to; front = a.hold; arrange(); const j = Object.values(jutsu).find(x => x.asset === s.file && x.row.id === mine) || Object.values(jutsu).find(x => x.asset === s.file); if (j) cast(a, j.file, s.file, j.row); }
     else if (s.what === 'move') { if (s.kind === 'home') { a.now = a.base; [a.x, a.y] = a.home; } else { const q = goal(a, of(s.to), s.pos); if (q) [a.x, a.y] = q; } a.spot.m = [1, 0, 0, 1, a.x, a.y]; }
-    else if (s.what === 'word') number(a, s.kind, s.text); else if (s.what === 'info') say(s.text); else if (s.what === 'won') { const m = actors[0]; if (!m.dead) { m.now = m.base; m.base.play('win'); } }
+    else if (s.what === 'word') number(a, s.kind, s.text); else if (s.what === 'info') say(s.text); else if (s.what === 'place') back.play(s.kind); else if (s.what === 'won') { const m = actors[0]; if (!m.dead) { m.now = m.base; m.base.play('win'); } }
   }
   const say = t => { info.textContent = t; info.classList.add('on'); clearTimeout(say.t); say.t = setTimeout(() => info.classList.remove('on'), 2600); };
   const meter = el('div.meters'); page.append(meter); const meters = () => { const m = actors[0], row = (k, v, x) => el('div.' + k, {}, el('i', { style: { width: Math.max(0, Math.min(100, 100 * v / (x || 1))) + '%' } }), el('span', {}, `${k.toUpperCase()} ${nice(v)} / ${nice(x)}`)); meter.replaceChildren(row('hp', m.hp, m.maxHp), row('cp', m.cp || 0, m.maxCp || 0)); };
@@ -115,13 +118,19 @@ export async function battle(b, { show, setScene, only = null, look = null }) {
   async function act(action, id = '') {
     if (busy || !turn) return; busy = true; turn = false; mine = id; buttons(false); aims(); point(); let r;
     try { r = await post('act', { action, id, target }); } catch (e) { toast(e.message, true); busy = false; if (/cannot go on|no fight/.test(e.message)) { alive = false; finish(null); return; } turn = true; buttons(true); aims(); point(); return; }
-    used = r.used || {}; await play(r.steps || []); ready(r.who); busy = false; tell('battle', r); if (r.over) { over = r; await new Promise(f => setTimeout(f, r.over === 'fled' ? 300 : 1500 / speed)); result(r); return; } begin(l_(r.steps));
+    await follow(r);
+  }
+  // shows what the server said, until it is the player's turn or the fight is over
+  async function follow(r) {
+    busy = true; used = r.used || {}; await play(r.steps || []); ready(r.who); busy = false; tell('battle', r);
+    if (r.stage && !r.over && speak) { let n; try { n = await speak(r.stage, page); } catch (e) { toast(e.message, true); alive = false; finish(null); return; } if (!n.fight) { alive = false; finish({ next: n }); return; } return follow({ ...n.fight, stage: n.stage, over: n.over, reward: n.reward, player: n.player }); }
+    if (r.over) { over = r; await new Promise(f => setTimeout(f, r.over === 'fled' ? 300 : 1500 / speed)); result(r); return; } begin(l_(r.steps));
   }
   const l_ = s => (s || []).some(x => x.what === 'turn'); function begin() { turn = true; point(); buttons(true); aims(); }
   function result(r) {
     const w = r.reward || {}, won = r.over === 'won', lines = won ? [['XP', w.xp], ['Gold', w.gold], ['Tokens', w.token]].filter(v => v[1]) : []; if (r.player) setPlayer(r.player); hud.replaceChildren(); marks.replaceChildren();
     const ok = el('button.gold', { onclick: () => { alive = false; finish(r); } }, 'Continue'); page.append(el('div.result', {}, el('h2', {}, won ? 'Victory!' : r.over === 'fled' ? 'You ran away' : 'Defeat'), el('p', {}, won ? '' : r.over === 'fled' ? 'You run away successfully!' : 'You are dead......'), lines.map(([n, v]) => el('p', {}, n + ' ', el('b', {}, '+' + nice(v)))), w.levels ? el('p.up', {}, `Level up! You are level ${r.player.level} now.`) : '', (w.gifts || []).length ? el('p', {}, 'You get: ' + w.gifts.map(giftName).join(', ')) : '', w.eventDone ? el('p.up', {}, 'You have finished the event.') : '', ok)); ok.focus();
   }
-  tell('battle-start', b); await play(b.steps || []); ready(b.who); begin(); return end;
+  tell('battle-start', b); if (place) follow(b); else { await play(b.steps || []); ready(b.who); begin(); } return end;
 }
 export const Game_ = {}; window.Fight = Game_;

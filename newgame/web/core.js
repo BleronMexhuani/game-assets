@@ -47,7 +47,7 @@ export function icon(kind, row) {
   return picture(async c => {
     if (kind === 'hair') { const f = await E.hairFile(row.id, state.content); if (!f) throw 0; const id = E.symbol(f, 'icon') ?? E.symbol(f, 'hair'); return fit(c, new E.Clip(f, id), { colours: hairColours(state.player || {}) }); }
     if (kind === 'enemies') { const f = await E.load('enemies/' + row.asset), id = E.symbol(f, 'StaticFullBody') ?? E.symbol(f, row.clip); return fit(c, new E.Clip(f, id)); }
-    const f = await E.load((kind === 'jutsu' ? 'skills/' : 'items/') + (kind === 'clothes' ? E.setFile(row, (state.player || {}).gender) : kind === 'items' ? row.id.replace(/^item/, 'item_') : row.asset)), id = E.symbol(f, 'icon'); if (id === undefined) throw 0; fit(c, new E.Clip(f, id), { colours: { look: lookOf(row) } }, 0);
+    const f = await E.load((kind === 'jutsu' ? 'skills/' : 'items/') + (kind === 'clothes' ? E.setFile(row, (state.player || {}).gender) : kind === 'items' && /^item_?\d+$/i.test(row.asset) ? row.id.replace(/^item/, 'item_') : row.asset)), id = E.symbol(f, 'icon'); if (id === undefined) throw 0; fit(c, new E.Clip(f, id), { colours: { look: lookOf(row) } }, 0);
   });
 }
 export const hairColours = p => { const a = E.flat(p.hairColor || '#2a2626'), b = E.flat(p.hairColor2 || '#4a4340'); return { skin_color: E.flat(p.skin || '#ffd0a6'), hair_color_1: a, hair_color_2: b, hair_color_3: a, hair_color_4: b }; };

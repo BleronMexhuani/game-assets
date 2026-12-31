@@ -32,8 +32,13 @@ func (v *vm) part(o *object, name string) *object {
 		return nil
 	}
 	t := o.mc.line.file.ids[id]
-	if t == nil {
-		return nil
+	if t == nil { // not a clip: a field of words, or a drawing
+		if v.child == nil {
+			return nil
+		}
+		p := &object{ghost: name, loose: true, m: map[string]any{}}
+		o.put(name, p)
+		return p
 	}
 	c := v.class(t.class, t.file)
 	if c == nil || !c.display {
@@ -91,6 +96,12 @@ func init() {
 				v.onChild(o, arg(a, 0))
 			}
 			return arg(a, 0)
+		},
+		"getChildAt": func(v *vm, o *object, a []any) any {
+			if v.child != nil {
+				return newObj("name", v.child())
+			}
+			return nil
 		},
 		"addChildAt": nothing, "removeChild": nothing, "removeChildAt": nothing, "getChildByName": func(v *vm, o *object, a []any) any { return nil },
 		"addEventListener": nothing, "removeEventListener": nothing, "contains": func(v *vm, o *object, a []any) any { return false },

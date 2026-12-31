@@ -102,7 +102,7 @@ function shape(x, file, char, tag, colour, cx, alpha) {
   x.drawImage(s, l - 2 / size, u - 2 / size, w / size, h / size);
 }
 
-const outline = (clip, m, into) => { for (const o of clip.list.values()) { const q = mul(m, o.m); if (o.clip) outline(o.clip, q, into); else { const c = o.char.from ? between(o.char, o.r || 0) : o.char; if (c.d) for (const p of c.d) if (p[0].w === undefined) into.addPath(pathOf(p), new DOMMatrix(mul(q, [UNIT, 0, 0, UNIT, 0, 0]))); } } return into; };
+export const outline = (clip, m, into) => { for (const o of clip.list.values()) { const q = mul(m, o.m); if (o.clip) outline(o.clip, q, into); else { const c = o.char.from ? between(o.char, o.r || 0) : o.char; if (c.d) for (const p of c.d) if (p[0].w === undefined) into.addPath(pathOf(p), new DOMMatrix(mul(q, [UNIT, 0, 0, UNIT, 0, 0]))); } } return into; };
 const spare = []; const layer = c => { const o = spare.pop() || new OffscreenCanvas(1, 1), x = o.getContext('2d', { willReadFrequently: false }); if (o.width !== c.width || o.height !== c.height) { o.width = c.width; o.height = c.height; } else { x.setTransform(1, 0, 0, 1, 0, 0); x.globalAlpha = 1; x.clearRect(0, 0, o.width, o.height); } return x; };
 
 // dress: { slot(name) => undefined (not a place for gear) or { clip, colours } or null (leave empty), colours: { skin_color: ..., look } }
