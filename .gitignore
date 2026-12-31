@@ -1,0 +1,9 @@
+# Your own save and logs stay on each PC
+KodaAsset/server/characters.json
+KodaAsset/server/characters.json.*
+KodaAsset/server/*.txt
+ninja-saga-offline/backup/*
+!ninja-saga-offline/backup/.gitkeep
+# Secrets: never upload
+phone-key.txt
+My private link.txt
