@@ -7,8 +7,7 @@ ninja-saga-offline/backup/*
 # Secrets: never upload
 phone-key.txt
 My private link.txt
-# The new game: converted pictures and sounds are made again from the old files, saves stay on each PC
-newgame/assets/
+# The new game: saves stay on each PC
 newgame/save/
 newgame/*.exe
 newgame/server/*.exe

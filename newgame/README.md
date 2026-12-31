@@ -23,8 +23,8 @@ Eight files of the Special Jounin exam (msn209-212, msn235-238) have lost the li
 
 ## Pictures
 
-The browser cannot read `.swf`. `convert/convert.js` turns each one into a `.json.gz` in `assets`. The game does this by itself when a
-picture is first used. `convert all.bat` makes all of them at once (some minutes, about 600 MB). `assets` is not uploaded: every PC makes its own.
+The browser cannot read `.swf`. `convert/convert.js` turns each one into a `.json.gz` in `assets`. All of them are already there.
+If one is missing, the game makes it by itself when it is first used. `convert all.bat` makes everything that is missing or older than its `.swf`.
 
 ## After a change in `server`
 

@@ -4,7 +4,7 @@ The offline game with all changes, ready to run on a Windows PC. **Private: for 
 
 ## Play
 
-1. On this page: **Code -> Download ZIP** (about 600 MB).
+1. On this page: **Code -> Download ZIP** (about 1.2 GB).
 2. Right-click the ZIP -> **Extract All**. Use a short place, such as `C:\game`.
 3. Double-click **Start game.bat**. The game opens in your browser at `http://127.0.0.1:8090/`.
 4. To stop, close the black window.
@@ -22,4 +22,5 @@ To move it: close the game on both PCs, then copy that one file over.
 - `KodaAsset/web` - the game files
 - `KodaAsset/server` - the game's own server, with the fixes
 - `ninja-saga-offline` - starts the game and adds the changes: New Year event, snow, resets, Shisui's Susanoo (3 versions), new gear
+- `newgame` - the new game without Flash, with its converted pictures (see `newgame/README.md`)
 - `node` - Node.js 24.12.0, the program that runs it (https://nodejs.org, MIT licence)
