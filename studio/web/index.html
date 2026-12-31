@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Studio</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<header>
+  <h1>Studio</h1>
+  <nav><button data-tab="hair" aria-pressed="true">Hairstyles</button><button data-tab="jutsu" aria-pressed="false">Jutsu</button></nav>
+  <p id="say" role="status"></p>
+</header>
+<main>
+  <section id="side"><input id="find" type="search" placeholder="Search by name or number" aria-label="Search"><div id="list"></div></section>
+  <section id="stage"><canvas id="view"></canvas><div id="ring" hidden></div><p id="hint"></p></section>
+  <section id="tools">
+    <form id="hair">
+      <h2 id="hairTitle">Choose a hairstyle</h2>
+      <label>Name <input name="name" maxlength="40" placeholder="My hairstyle"></label>
+      <fieldset><legend>Shape</legend>
+        <label>Brush size <input name="size" type="range" min="4" max="60" value="16"></label>
+        <div class="row"><button type="button" id="flip">Mirror</button><button type="button" id="grow">Bigger</button><button type="button" id="shrink">Smaller</button></div>
+        <div class="row"><button type="button" id="undo">Undo</button><button type="button" id="reset">Start over</button></div>
+      </fieldset>
+      <fieldset><legend>Colours</legend>
+        <label class="line">Hair colour (only for this view) <input name="c1" type="color" value="#5b3a29"></label>
+        <label class="line">Second hair colour (only for this view) <input name="c2" type="color" value="#7d5238"></label>
+        <label class="line">Fixed parts: hold Shift and click a part to paint it <input name="paint" type="color" value="#d02030"></label>
+      </fieldset>
+      <fieldset><legend>Draw it in another program</legend>
+        <div class="row"><button type="button" id="svgOut">Save as SVG</button><button type="button" id="svgIn">Open SVG</button><input id="svgFile" type="file" accept=".svg,image/svg+xml" hidden></div>
+      </fieldset>
+      <button class="main">Add to the game</button><button type="button" id="hairAway" hidden>Remove from the game</button>
+    </form>
+    <form id="jutsu" hidden>
+      <h2 id="jutsuTitle">Choose a jutsu</h2>
+      <label>Name <input name="name" maxlength="60"></label>
+      <label>Description <textarea name="description" rows="4" maxlength="400"></textarea></label>
+      <div class="grid"><label>Damage <input name="damage" type="number" min="0" max="5000"></label><label>Chakra <input name="cp" type="number" min="0" max="10000"></label><label>Cooldown <input name="cooldown" type="number" min="0" max="99"></label><label>Price (tokens) <input name="crystal" type="number" min="0" max="100000"></label></div>
+      <fieldset id="effect"><legend>Effect</legend><p id="effectName"></p><div class="grid"><label>Strength <input name="amount" type="number" min="0" max="1000"></label><label>Turns <input name="duration" type="number" min="0" max="30"></label></div></fieldset>
+      <fieldset><legend>Colours</legend>
+        <label>Change <select name="mode"><option value="">Keep the colours</option><option value="one">One colour for everything</option><option value="shift">Turn all colours</option></select></label>
+        <label>Colour <input name="hue" type="range" min="0" max="359" value="150" class="hue"></label><label>Strength <input name="sat" type="range" min="0" max="2" step=".05" value="1"></label><label>Brightness <input name="light" type="range" min=".4" max="1.8" step=".05" value="1"></label>
+      </fieldset>
+      <div class="row"><button type="button" id="play" aria-pressed="true">Pause</button><input id="time" type="range" min="0" max="1" value="0" aria-label="Frame"></div>
+      <button class="main">Add to the game</button><button type="button" id="jutsuAway" hidden>Remove from the game</button>
+    </form>
+  </section>
+</main>
+<script src="swf.js"></script><script src="player.js"></script><script src="paint.js"></script><script src="studio.js"></script>
+</html>

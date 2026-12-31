@@ -24,6 +24,8 @@ const ROWS = [
   { from: 'set2283', key: 'set2889', set: { name: 'Emerald New Year Armor 2027', swfName: 'set_2188_1', crystal: 0, level: 1, rarity: 5, description: 'New Year 2027 gift. The armor of the green Susanoo.' } },
   { from: 'back704', key: 'back904', set: { name: 'Nine Tails of Ice 2027', swfName: 'back_904', crystal: 0, level: 1, rarity: 5 }, more: 'New Year 2027 gift. ' },
 ];
+// The jutsu made in the studio come after the built-in ones
+const mods = require('../studio/mods.js'), rows = () => ROWS.concat(mods.jutsuRows());
 const forms = require('./susanoo.js'), { dress } = require('./art.js');
 const FILES = { 'skills/skill_967.swf': ['skills/skill_813.swf', '813', '967', forms.jade.paint, forms.jade.parts], 'skills/skill_968.swf': ['skills/skill_814.swf', '814', '968', forms.warrior.paint, forms.warrior.parts], 'skills/skill_816.swf': ['skills/skill_815.swf', '815', '816', forms.perfect.paint, forms.perfect.parts],
   'items/wpn_1802.swf': ['items/wpn_1702.swf', '1702', '1802', frostBlade],
@@ -32,11 +34,16 @@ const FILES = { 'skills/skill_967.swf': ['skills/skill_813.swf', '813', '967', f
 const plain = b => b.toString('latin1', 0, 3) === 'CWS' ? Buffer.concat([Buffer.from('FWS'), b.subarray(3, 8), zlib.inflateSync(b.subarray(8))]) : Buffer.from(b);
 const cache = {};
 function file(name, folder) {
-  const f = FILES[name]; if (!f) return null;
-  if (cache[name]) return cache[name];
+  const hair = mods.hairFile(name, folder); if (hair) return hair;
+  const mod = mods.jutsuFile(name), f = mod ? mod.from : FILES[name]; if (!f) return null;
+  if (cache[name] && cache[name].of === (mod && mod.of)) return cache[name].b;
+  const b = make(f, folder); cache[name] = { b, of: mod && mod.of }; return b;
+}
+file.build = (j, folder) => make(mods.jutsuParts(j), folder);
+function make(f, folder) {
   let b = plain(recolor(plain(fs.readFileSync(path.join(folder, f[0]))), f[3])); if (f[4]) b = dress(b, f[4]); const kind = /[a-z]+(?=_)/.exec(f[0].split('/')[1])[0];
-  for (const m of b.toString('latin1').matchAll(new RegExp('(' + kind + '_?)' + f[1] + '(?!\\d)', 'gi'))) b.write(f[2], m.index + m[1].length, 'latin1');
-  return cache[name] = b;
+  let named = 0; for (const m of b.toString('latin1').matchAll(new RegExp('(' + kind + '_?)' + f[1] + '(?!\\d)', 'gi'))) { b.write(f[2], m.index + m[1].length, 'latin1'); named++; }
+  if (!named) throw new Error('This one cannot be copied: its file does not carry its own number. Start from another one.'); return b;
 }
 
 const num = n => { const o = []; do { o.push((n & 127) | (n > 127 ? 128 : 0)); n >>>= 7; } while (n); return Buffer.from(o); };
@@ -51,7 +58,7 @@ function table(swf) {
     const u = () => { let r = 0, s = 0, c; do { c = a[p++]; r |= (c & 127) << s; s += 7; } while (c & 128 && s < 35); return r >>> 0; };
     let n = u(); for (let k = 1; k < n; k++) u(); n = u(); for (let k = 1; k < n; k++) u(); n = u(); if (n) p += 8 * (n - 1);
     const countAt = p, texts = ['']; n = u(); const countEnd = p; for (let k = 1; k < n; k++) { const L = u(); texts.push(a.toString('utf8', p, p + L)); p += L; }
-    const poolEnd = p, added = [], id = s => { let i = texts.indexOf(s); if (i < 1) { i = texts.push(s) - 1; added.push(Buffer.concat([num(Buffer.byteLength(s)), Buffer.from(s)])); } return i; };
+    const poolEnd = p, added = [], id = s => { let i = texts.indexOf(s); if (i < 1) { const b = Buffer.from(s); i = texts.push(s) - 1; added.push(Buffer.concat([num(b.length), b])); } return i; };
     if (texts.indexOf('skill815') < 0) return false;
     // skip to the code of the method that builds the table
     n = u(); for (let k = 1; k < n; k++) { p++; u(); } n = u(); for (let k = 1; k < n; k++) { const c = u(); for (let j = 0; j < c; j++) u(); }
@@ -70,8 +77,8 @@ function table(swf) {
         if (o === 0x2c || o === 0x2d || o === 0x2e || o === 0x2f || o === 0x25) { w(); return [j, 1, o, v]; } if (o === 0x24) return [j + 1, 1, o, c.readInt8(j)]; if (o === 0x20 || o === 0x26 || o === 0x27 || o === 0x21) return [j, 1, o];
         if (o === 0x55) { w(); return [j, 1 - 2 * v, o, v]; } if (o === 0x56) { w(); return [j, 1 - v, o, v]; } if (o === 0x5d) { w(); return [j, 1, o, v]; } if (o === 0x4a) { w(); const m = w(); return [j, -m, o]; } throw new Error('table step ' + o.toString(16) + ' at ' + i); };
       const edits = []; let extra = 0;
-      const int = v => v >= 0 && v < 128 ? Buffer.from([0x24, v]) : Buffer.concat([Buffer.from([0x25]), num(v)]), value = v => v === true ? Buffer.from([0x26]) : typeof v === 'number' ? int(v) : push(v);
-      for (const r of ROWS) {
+      const int = v => v >= 0 && v < 128 ? Buffer.from([0x24, v]) : Buffer.concat([Buffer.from([0x25]), num(v)]), value = v => typeof v === 'boolean' ? Buffer.from([v ? 0x26 : 0x27]) : typeof v === 'number' ? int(v) : push(v);
+      for (const r of rows()) { const before = edits.length; try {
         const key = push(r.from); let at = -1, body;
         // the row itself: its number, directly followed by a field name and values that end as one object
         while ((at = c.indexOf(key, at + 1)) >= 0) { const t = step(at + key.length); if (t[2] === 0x2c && ['id', 'name'].includes(texts[t[3]]) || t[2] === 0x2c && texts[step(t[0])[3]] === r.from) break; }
@@ -90,7 +97,7 @@ function table(swf) {
         // the list this row belongs to gets one more entry
         let depth = 0, j = i; for (;;) { const t = step(j); depth += t[1]; if (depth < 0) { edits.push([j, t[0], n => Buffer.concat([Buffer.from([0x55]), num(n)]), t[3]]); break; } j = t[0]; }
         edits.push([i, i, Buffer.concat(parts)]); extra += 2;
-      }
+      } catch (e) { if (!r.mod) throw e; edits.length = before; console.log('jutsu from the studio left out: ' + r.key + ', ' + e.message); } }
       const counts = {}; for (const e of edits) if (typeof e[2] === 'function') { counts[e[0]] = counts[e[0]] || { e, add: 0 }; counts[e[0]].add++; }
       const all = [...edits.filter(e => typeof e[2] !== 'function'), ...Object.values(counts).map(({ e, add }) => [e[0], e[1], e[2](e[3] + add)])].sort((x, y) => x[0] - y[0] || x[1] - y[1]);
       const pieces = []; let last = 0; for (const [s, e, b] of all) { pieces.push(c.subarray(last, s), b); last = e; } pieces.push(c.subarray(last)); const code2 = Buffer.concat(pieces);
@@ -106,12 +113,14 @@ function table(swf) {
 
 // adds the icons of the new jutsu to the icon file they belong to (one file holds ten); the pictures are in the folder icons
 function icons(swf, name) {
-  const first = Number(/skill_icon_(\d+)-/.exec(name)[1]), mine = ROWS.map(r => r.set.dbid).filter(n => n >= first && n < first + 10); let max = 0, at = 0;
+  const first = Number(/skill_icon_(\d+)-/.exec(name)[1]), mine = rows().map(r => r.set.dbid).filter(n => n >= first && n < first + 10); let max = 0, at = 0;
   if (!mine.length) return swf;
   eachTag(swf, (code, i, l, tagAt) => { if (code === 1 && !at) at = tagAt; if ([2, 6, 7, 10, 11, 14, 20, 21, 22, 32, 33, 34, 35, 36, 37, 39, 46, 48, 60, 75, 83, 84, 87, 90, 91].includes(code)) max = Math.max(max, swf.readUInt16LE(i)); });
   const two = n => [n & 255, n >> 8], add = [], links = [];
+  // some free numbers still have an old icon in the file: its name is pointed at the new picture
+  swf = Buffer.from(swf); const old = {}; eachTag(swf, (code, i) => { if (code !== 76) return; let p = i + 2; for (let k = swf.readUInt16LE(i); k--;) { const z = swf.indexOf(0, p + 2); old[swf.toString('latin1', p + 2, z).toLowerCase()] = p; p = z + 1; } });
   for (const n of mine) {
-    const pic = fs.readFileSync(path.join(__dirname, 'icons', n + '.bin')), w = pic.readUInt16LE(0), size = SIZE * 20, scale = Math.round(size / w * 65536), bits = [];
+    const pic = mods.jutsuIcon(n) || fs.readFileSync(path.join(__dirname, 'icons', n + '.bin')), w = pic.readUInt16LE(0), size = SIZE * 20, scale = Math.round(size / w * 65536), bits = [];
     const put = (v, k) => { for (let q = k - 1; q >= 0; q--) bits.push(Math.floor((v < 0 ? v + 2 ** 32 : v) / 2 ** q) & 1); }, flush = () => { while (bits.length % 8) bits.push(0); const o = []; for (let i = 0; i < bits.length; i += 8) o.push(parseInt(bits.slice(i, i + 8).join(''), 2)); bits.length = 0; return o; };
     const [picture, square, clip] = [++max, ++max, ++max];
     add.push(writer.tag(36, Buffer.concat([Buffer.from([...two(picture), 5]), pic])));
@@ -121,10 +130,11 @@ function icons(swf, name) {
     for (const [x, y] of [[size, 0], [0, size], [-size, 0], [0, -size]]) { put(3, 2); put(14, 4); put(1, 1); put(x & 65535, 16); put(y & 65535, 16); } put(0, 6);
     add.push(writer.tag(32, Buffer.from([...two(square), ...box, 1, 0x41, ...two(picture), ...matrix, 0, 0x10, ...flush()])));
     add.push(writer.tag(39, Buffer.concat([Buffer.from([...two(clip), 1, 0]), writer.tag(26, Buffer.from([6, 1, 0, ...two(square), 0])), Buffer.from([0x40, 0, 0, 0])])));
+    if (old['skill_' + n]) { swf.writeUInt16LE(clip, old['skill_' + n]); continue; }
     const a = writer(), abc = a.build({ name: 'skill_' + n, space: '', base: 'MovieClip', baseSpace: 'flash.display', methods: [] });
     add.push(writer.tag(82, Buffer.concat([Buffer.from([1, 0, 0, 0]), Buffer.from('new' + n + '\0'), abc]))); links.push(Buffer.from([...two(clip)]), Buffer.from('skill_' + n + '\0'));
   }
-  add.push(writer.tag(76, Buffer.concat([Buffer.from(two(mine.length)), ...links])));
+  if (links.length) add.push(writer.tag(76, Buffer.concat([Buffer.from(two(links.length / 2)), ...links])));
   const out = Buffer.concat([swf.subarray(0, at), ...add, swf.subarray(at)]); out.writeUInt32LE(out.length, 4); return out;
 }
 const SIZE = 42.7;
